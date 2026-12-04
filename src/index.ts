@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { generateDependencyReport } from '@discordjs/voice';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { logBuildStatus } from './buildCheck.js';
 import { loadConfig, ConfigError } from './config.js';
 import { GameDatabase } from './db/database.js';
 import { syncGuildCommands } from './discord/commandSync.js';
@@ -25,6 +26,8 @@ async function main(): Promise<void> {
 
   const logger = new Logger({ level: config.logLevel, dir: config.logDir });
   logger.info('Запуск Discord-бота «Маньяк» для Garry\'s Mod…');
+  // Отметка сборки: сразу видно, не запущен ли устаревший dist/ после git pull.
+  logBuildStatus(logger);
   logger.debug(generateDependencyReport());
 
   const db = new GameDatabase(config.databasePath);
