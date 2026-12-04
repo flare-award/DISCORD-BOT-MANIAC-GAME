@@ -128,10 +128,21 @@ cp .env.example .env        # Windows: copy .env.example .env
 
 # 3. Положить звуки в assets/sounds/ (game_start.mp3, maniac_win.mp3, survivors_win.mp3)
 
-# 4. Запустить
-npm run build && npm start
+# 4. Собрать и запустить (одной командой, работает в любой оболочке)
+npm run serve
 # или в режиме разработки: npm run dev
 ```
+
+> **Windows PowerShell 5.1:** оператор `&&` не поддерживается
+> (`Лексема "&&" не является допустимым разделителем операторов`).
+> Используйте `npm run serve` либо выполняйте команды по отдельности:
+>
+> ```powershell
+> npm run build
+> npm start
+> ```
+>
+> В PowerShell 7+ (`pwsh`) цепочка `npm run build && npm start` работает как в bash.
 
 Бот сам зарегистрирует slash-команды на всех своих серверах при старте.
 Далее в Discord: `/game-channel` → `/game` → `/start_game`.
@@ -214,10 +225,17 @@ https://discord.com/authorize?client_id=ВАШ_CLIENT_ID&scope=bot%20application
 npm install          # установка зависимостей
 npm run build        # компиляция TypeScript → dist/
 npm start            # запуск скомпилированного бота
+npm run serve        # build + start одной командой (кроссплатформенно)
 npm run dev          # режим разработки (tsx watch, авто-перезапуск при правках)
 npm run typecheck    # проверка типов без сборки
+npm run check:audio  # диагностика ffmpeg/Opus и звуковых файлов
 npm test             # тесты игровой логики
 ```
+
+> Команды выполняйте **по одной строке**. Цепочки через `&&` работают в bash и
+> PowerShell 7+, но **не** в Windows PowerShell 5.1 — там используйте `npm run serve`
+> или отдельные вызовы. Внутри npm-скриптов `&&` допустим на всех платформах
+> (npm выполняет их через cmd.exe в Windows и sh в Unix).
 
 Для постоянной работы используйте менеджер процессов, например **pm2**:
 
@@ -394,6 +412,7 @@ npm test
 
 | Симптом                              | Решение                                                                 |
 | ------------------------------------ | ----------------------------------------------------------------------- |
+| `Лексема "&&" не является допустимым разделителем` | Windows PowerShell 5.1: используйте `npm run serve` или команды по отдельности (`npm run build`, затем `npm start`) |
 | «Не задан DISCORD_TOKEN»             | Скопируйте `.env.example` в `.env`, вставьте токен                       |
 | Команды не видны в Discord           | Бот приглашён без `applications.commands`? Перезапустите бота, смотрите лог |
 | «Used disallowed intents»            | Включите **SERVER MEMBERS INTENT** в Developer Portal → Bot              |

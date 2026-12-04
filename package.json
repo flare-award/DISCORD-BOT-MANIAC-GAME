@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node --disable-warning=ExperimentalWarning dist/index.js",
+    "serve": "npm run build && npm start",
     "dev": "tsx watch src/index.ts",
     "register": "tsx src/deploy-commands.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
