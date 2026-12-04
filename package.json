@@ -13,6 +13,7 @@
     "serve": "npm run build && npm start",
     "dev": "tsx watch src/index.ts",
     "register": "tsx src/deploy-commands.ts",
+    "invite": "node scripts/invite-link.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:audio": "node scripts/check-audio.mjs",
     "test": "vitest run",
