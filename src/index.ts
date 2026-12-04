@@ -7,6 +7,7 @@ import { syncGuildCommands } from './discord/commandSync.js';
 import type { AppContext } from './discord/commands/common.js';
 import { GameHub } from './discord/hub.js';
 import { handleInteraction } from './discord/interactions.js';
+import { diagnoseLoginError } from './discord/loginErrors.js';
 import { Logger } from './logger.js';
 import { GameState } from './types.js';
 
@@ -99,9 +100,20 @@ async function main(): Promise<void> {
     });
   });
 
+  /** Печатает конкретные шаги для известных ошибок входа (intents, токен, сеть). */
+  const logLoginDiagnostic = (error: unknown): void => {
+    const diagnostic = diagnoseLoginError(error);
+    if (!diagnostic) return;
+    logger.error(`ПОДСКАЗКА: ${diagnostic.title}`);
+    for (const step of diagnostic.steps) logger.error(`  ${step}`);
+  };
+
   client.on(Events.Error, (error) => logger.error('Ошибка Discord-клиента', error));
   client.on(Events.Warn, (message) => logger.warn(`Предупреждение Discord-клиента: ${message}`));
-  client.on(Events.ShardError, (error) => logger.error('Ошибка шарда', error));
+  client.on(Events.ShardError, (error) => {
+    logger.error('Ошибка шарда', error);
+    logLoginDiagnostic(error);
+  });
 
   let shuttingDown = false;
   const shutdown = (reason: string, exitCode: number): void => {
@@ -127,7 +139,12 @@ async function main(): Promise<void> {
   try {
     await client.login(config.token);
   } catch (error) {
-    logger.error('Не удалось войти в Discord. Проверьте DISCORD_TOKEN в .env.', error);
+    logger.error('Не удалось войти в Discord.', error);
+    if (diagnoseLoginError(error)) {
+      logLoginDiagnostic(error);
+    } else {
+      logger.error('Проверьте DISCORD_TOKEN в .env и доступность discord.com.');
+    }
     db.close();
     process.exit(1);
   }
