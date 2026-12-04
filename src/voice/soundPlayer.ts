@@ -57,6 +57,7 @@ export class DiscordSoundPlayer implements SoundPort {
   private subscribedConnection: VoiceConnection | null = null;
   private currentProcess: ChildProcess | null = null;
   private activeCleanup: (() => void) | null = null;
+  private attaching = false;
 
   constructor(options: SoundPlayerOptions) {
     this.options = options;
@@ -73,12 +74,22 @@ export class DiscordSoundPlayer implements SoundPort {
 
   /** Подписка плеера на текущее голосовое соединение. */
   attach(connection: VoiceConnection): void {
+    // Защита от ре-ентерабельности: connection.subscribe() присваивает state
+    // голосового соединения, что синхронно испускает stateChange. Обработчик
+    // может снова вызвать attach() ДО того, как subscription присвоен.
+    if (this.attaching) return;
     if (this.subscribedConnection === connection && this.subscription) return;
-    this.subscription?.unsubscribe();
-    this.subscribedConnection = connection;
-    this.subscription = connection.subscribe(this.player) ?? null;
-    if (!this.subscription) {
-      this.options.logger.warn('Не удалось подписать аудиоплеер на голосовое соединение.');
+
+    this.attaching = true;
+    try {
+      this.subscription?.unsubscribe();
+      this.subscribedConnection = connection;
+      this.subscription = connection.subscribe(this.player) ?? null;
+      if (!this.subscription) {
+        this.options.logger.warn('Не удалось подписать аудиоплеер на голосовое соединение.');
+      }
+    } finally {
+      this.attaching = false;
     }
   }
 

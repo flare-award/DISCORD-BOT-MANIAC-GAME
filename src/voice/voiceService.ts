@@ -141,13 +141,19 @@ export class DiscordVoiceService implements VoicePort {
     this.reconnectAttempts = 0;
     this.lostNotified = false;
     this.logger.info(`Подключён к голосовому каналу ${channelId}`);
-    this.callbacks.onConnectionReady(connection);
+    this.invokeCallback('onConnectionReady', () => this.callbacks.onConnectionReady(connection));
   }
 
   private attachListeners(connection: VoiceConnection): void {
-    connection.on('stateChange', (_oldState, newState) => {
+    connection.on('stateChange', (oldState, newState) => {
       if (this.currentConnection !== connection) return;
-      this.logger.debug(`Голосовое состояние: ${newState.status}`);
+      // ВАЖНО: реагируем только на СМЕНУ статуса.
+      // VoiceConnection.subscribe()/unsubscribe() присваивают state, и сеттер
+      // испускает stateChange с тем же статусом. Без этой проверки возникает
+      // рекурсия: Ready → attach → subscribe → stateChange(Ready) → attach → …
+      if (oldState.status === newState.status) return;
+
+      this.logger.debug(`Голосовое состояние: ${oldState.status} → ${newState.status}`);
       if (newState.status === VoiceConnectionStatus.Ready) {
         if (this.reconnectAttempts > 0 || this.lostNotified) {
           this.logger.info('Голосовое соединение восстановлено.');
@@ -155,7 +161,7 @@ export class DiscordVoiceService implements VoicePort {
         this.reconnectAttempts = 0;
         this.lostNotified = false;
         this.cancelReconnect();
-        this.callbacks.onConnectionReady(connection);
+        this.invokeCallback('onConnectionReady', () => this.callbacks.onConnectionReady(connection));
         return;
       }
       if (
@@ -171,6 +177,15 @@ export class DiscordVoiceService implements VoicePort {
     });
   }
 
+  /** Ошибка в обработчике (например, подписке звука) не должна ронять процесс. */
+  private invokeCallback(name: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (error) {
+      this.logger.error(`Ошибка в обработчике голосового события (${name})`, error);
+    }
+  }
+
   private handleConnectionLoss(connection: VoiceConnection): void {
     if (this.currentConnection !== connection) return;
     this.scheduleReconnectAttempt();
@@ -180,14 +195,14 @@ export class DiscordVoiceService implements VoicePort {
     if (this.disposed || this.intentionalLeave) return;
     if (!this.lostNotified) {
       this.lostNotified = true;
-      this.callbacks.onConnectionLost(false);
+      this.invokeCallback('onConnectionLost', () => this.callbacks.onConnectionLost(false));
     }
     if (this.reconnectTimer !== null) return; // восстановление уже запланировано
 
     this.reconnectAttempts += 1;
     if (this.reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
       this.logger.error(`Не удалось восстановить голос после ${MAX_RECONNECT_ATTEMPTS} попыток.`);
-      this.callbacks.onConnectionLost(true);
+      this.invokeCallback('onConnectionLost', () => this.callbacks.onConnectionLost(true));
       this.destroyConnection();
       return;
     }
