@@ -1,0 +1,41 @@
+{
+  "name": "discord-bot-maniac-game",
+  "version": "1.0.0",
+  "description": "Discord-бот для организации игры «Маньяк» в Garry's Mod: раунды, роли, голосовые звуки, статистика.",
+  "type": "module",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node --disable-warning=ExperimentalWarning dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "register": "tsx src/deploy-commands.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:audio": "node scripts/check-audio.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "discord",
+    "bot",
+    "garrys-mod",
+    "maniac",
+    "game"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "opusscript": "^0.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
