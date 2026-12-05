@@ -92,6 +92,8 @@ VOICE_TTS_COMMAND=piper --model ./models/ru_RU-irina-medium.onnx --output_file {
 
 Если процесс снова завершается после строки входа, сохраните весь вывод, включая строки `[discord]`, `[process]` и код завершения PowerShell. В новой версии причины отключения gateway и необработанные исключения выводятся явно.
 
+Последовательность `signalling -> connecting -> signalling -> destroyed` означает, что Discord не перевёл voice connection в состояние `ready` за время ожидания. Проверьте права `Connect`/`Speak`, отсутствие server mute/deafen у бота, доступ к голосовому каналу и блокировку Discord voice UDP Windows Firewall/VPN. После обновления `/join` также пишет подробную причину в терминал.
+
 ## Проверки
 
 ```bash

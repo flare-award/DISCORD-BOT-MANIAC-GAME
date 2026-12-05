@@ -49,12 +49,18 @@ export class VoiceRelaySession {
       this.logger.error('[voice-relay] connection error:', error);
     });
     this.connection.on('stateChange', (oldState, newState) => {
-      this.logger.log(`[voice-relay] connection state: ${oldState.status} -> ${newState.status}`);
+      const detail = newState.closeCode ? ` (closeCode: ${newState.closeCode})` : '';
+      this.logger.log(`[voice-relay] connection state: ${oldState.status} -> ${newState.status}${detail}`);
     });
 
     try {
-      await entersState(this.connection, VoiceConnectionStatus.Ready, 15_000);
+      await entersState(this.connection, VoiceConnectionStatus.Ready, 30_000);
     } catch (error) {
+      this.logger.error('[voice-relay] voice connection did not become ready:', {
+        message: error.message,
+        state: this.connection?.state?.status,
+        closeCode: this.connection?.state?.closeCode,
+      });
       this.connection.destroy();
       this.connection = null;
       throw new Error(`Не удалось подключиться к голосовому каналу: ${error.message}`);

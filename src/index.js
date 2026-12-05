@@ -82,11 +82,14 @@ function getTargetGuild() {
 }
 
 function statusText() {
+  const connectionStatus = voiceSession
+    ? voiceSession.connection?.state?.status ?? 'starting'
+    : 'нет';
   return [
     `текст: ${textEchoEnabled ? 'включено' : 'выключено'}`,
     `голос: ${voiceEchoEnabled ? 'разрешён' : 'выключен'} (${config.voiceMode})`,
     `согласие источника: ${voiceConsentGiven ? 'дано' : 'нет'}`,
-    `подключение: ${voiceSession ? 'есть' : 'нет'}`,
+    `подключение: ${connectionStatus}`,
     `источник: <@${config.sourceUserId}>`,
   ].join(' · ');
 }
@@ -169,9 +172,9 @@ async function joinVoice(interaction) {
           tempDir: config.tempDir,
         });
 
+  voiceSession = session;
   try {
     await session.start();
-    voiceSession = session;
     const description =
       config.voiceMode === 'relay'
         ? 'включён прозрачный live relay исходного аудио без STT/TTS'
@@ -191,6 +194,8 @@ async function joinVoice(interaction) {
       }
     }
   } catch (error) {
+    if (voiceSession === session) voiceSession = null;
+    console.error('[voice] команда /join завершилась ошибкой:', error);
     await session.destroy();
     await interaction.editReply(`Не удалось подключиться: ${error.message}`);
   }
