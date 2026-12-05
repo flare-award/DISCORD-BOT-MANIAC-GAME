@@ -66,8 +66,8 @@ describe('Восстановление после перезапуска про�
     await h2.manager.recover();
     const status = await h2.manager.getStatus();
     expect(status?.state).toBe(GameState.ROUND_ACTIVE);
-    expect(h2.messaging.roleDms).toHaveLength(1);
-    expect(h2.messaging.roleDms[0]!.userId).toBe('1');
+    expect(h2.messaging.roleDeliveries).toHaveLength(1);
+    expect(h2.messaging.roleDeliveries[0]!.userId).toBe('1');
     // Состав не публикуется заново — сессия та же.
     expect(h2.messaging.initialRosters).toHaveLength(0);
   });

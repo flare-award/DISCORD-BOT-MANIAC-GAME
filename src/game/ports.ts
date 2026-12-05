@@ -4,7 +4,8 @@ import type {
   Participant,
   PreparingAnnouncement,
   ResultAnnouncement,
-  RoleDmInfo,
+  RoleAssignmentInfo,
+  RoleDeliveryResult,
   RosterUpdateAnnouncement,
   RoundActiveAnnouncement,
   SoundName,
@@ -37,7 +38,7 @@ export interface SoundPort {
   play(sound: SoundName): Promise<SoundResult>;
 }
 
-/** Публичные объявления и личные сообщения с ролями. */
+/** Публичные объявления и приватная выдача ролей (канал → резервное ЛС). */
 export interface MessagingPort {
   announceInitialRoster(data: InitialRosterAnnouncement): Promise<void>;
   announceRosterUpdate(data: RosterUpdateAnnouncement): Promise<void>;
@@ -46,8 +47,13 @@ export interface MessagingPort {
   announceResult(data: ResultAnnouncement): Promise<void>;
   announceSessionReset(): Promise<void>;
   announceNotice(data: NoticeAnnouncement): Promise<void>;
-  /** ЛС с ролью. false = доставить не удалось (закрытые ЛС и т.п.). */
-  sendRoleDM(userId: string, info: RoleDmInfo): Promise<boolean>;
-  /** ЛС об отмене раунда тем, кто уже успел получить роль. */
-  sendRoundCancelledDM(userId: string, info: RoleDmInfo): Promise<void>;
+  /**
+   * Выдаёт роль игроку: приватный канал на сервере (виден только ему и боту),
+   * при неудаче — резервное ЛС. ok=false только если не сработали оба способа.
+   */
+  deliverRole(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<RoleDeliveryResult>;
+  /** Сообщает об отмене раунда тем, кто уже успел получить роль (канал или ЛС). */
+  deliverRoundCancellation(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<void>;
+  /** Удаляет приватные каналы ролей (при /restart_game). */
+  cleanupRoleChannels(): Promise<void>;
 }

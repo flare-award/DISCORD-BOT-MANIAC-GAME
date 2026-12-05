@@ -16,6 +16,9 @@ const PERMISSIONS = [
   ['Connect', 1 << 20],
   ['Speak', 1 << 21],
   ['Use Voice Activity', 1 << 25],
+  // Приватные каналы выдачи ролей: создание каналов и настройка их прав.
+  ['Manage Channels', 1 << 4],
+  ['Manage Roles', 1 << 28],
 ];
 const permissionsValue = PERMISSIONS.reduce((sum, [, bit]) => sum + bit, 0);
 const SCOPES = 'bot applications.commands';

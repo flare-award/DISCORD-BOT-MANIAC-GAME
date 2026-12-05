@@ -7,6 +7,7 @@ import type { Logger } from '../logger.js';
 import { DiscordSoundPlayer, resolveFfmpegPath } from '../voice/soundPlayer.js';
 import { DiscordVoiceService } from '../voice/voiceService.js';
 import { DiscordMessaging } from './messaging.js';
+import { RoleChannelManager } from './roleChannels.js';
 
 interface GuildEntry {
   manager: GameManager;
@@ -54,12 +55,14 @@ export class GameHub {
       logger: logger.child('sounds'),
       getConnection: () => voice.connection,
     });
+    const roleChannels = new RoleChannelManager(guild, this.client, this.db, logger.child('role-channels'));
     const messaging = new DiscordMessaging(
       guild,
       this.client,
       logger.child('messaging'),
       () => manager.getAnnouncementTarget(),
       () => manager.voiceChannelId,
+      roleChannels,
     );
 
     manager = new GameManager({

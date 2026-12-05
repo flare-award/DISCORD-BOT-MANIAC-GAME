@@ -48,12 +48,28 @@ export interface CommandResult {
   message: string;
 }
 
-/** Данные раунда для ЛС с ролью. */
-export interface RoleDmInfo {
+/** Данные раунда для сообщения с ролью. */
+export interface RoleAssignmentInfo {
   roundNumber: number;
   durationMinutes: number;
   guildName: string;
   role: Role;
+}
+
+/** Способ доставки роли. */
+export type RoleDeliveryMethod = 'private_channel' | 'dm';
+
+/**
+ * Результат выдачи роли: сначала приватный канал на сервере,
+ * при неудаче — резервное ЛС. ok=false только если не сработали оба способа.
+ */
+export interface RoleDeliveryResult {
+  ok: boolean;
+  via: RoleDeliveryMethod | null;
+  /** ID приватного канала, если роль выдана в канал. */
+  channelId?: string | null;
+  /** Причина неудачи (для логов, публично не раскрывается). */
+  error?: string;
 }
 
 /** ---- Полезные нагрузки публичных объявлений (строятся ядром, рендерятся в Embeds). ---- */

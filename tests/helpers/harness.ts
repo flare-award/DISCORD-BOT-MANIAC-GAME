@@ -8,7 +8,9 @@ import type {
   Participant,
   PreparingAnnouncement,
   ResultAnnouncement,
-  RoleDmInfo,
+  RoleAssignmentInfo,
+  RoleDeliveryMethod,
+  RoleDeliveryResult,
   RosterUpdateAnnouncement,
   RoundActiveAnnouncement,
   SoundName,
@@ -77,9 +79,14 @@ export class FakeMessaging implements MessagingPort {
   results: ResultAnnouncement[] = [];
   resets = 0;
   notices: NoticeAnnouncement[] = [];
-  roleDms: Array<{ userId: string; info: RoleDmInfo }> = [];
-  cancelledDms: Array<{ userId: string; info: RoleDmInfo }> = [];
-  failDmFor = new Set<string>();
+  /** Все выданные роли (канал или резервное ЛС). */
+  roleDeliveries: Array<{ userId: string; playerName: string; info: RoleAssignmentInfo; via: RoleDeliveryMethod }> = [];
+  cancellations: Array<{ userId: string; info: RoleAssignmentInfo }> = [];
+  /** Не срабатывают оба способа — роль не доставлена. */
+  failDeliveryFor = new Set<string>();
+  /** Приватный канал не создаётся, но резервное ЛС работает. */
+  failChannelFor = new Set<string>();
+  cleanupCalls = 0;
   failAnnouncements = false;
 
   private maybeFail(): void {
@@ -114,13 +121,25 @@ export class FakeMessaging implements MessagingPort {
     this.maybeFail();
     this.notices.push(data);
   }
-  async sendRoleDM(userId: string, info: RoleDmInfo): Promise<boolean> {
-    if (this.failDmFor.has(userId)) return false;
-    this.roleDms.push({ userId, info });
-    return true;
+  async deliverRole(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<RoleDeliveryResult> {
+    if (this.failDeliveryFor.has(userId)) {
+      return { ok: false, via: null, error: 'фейковая ошибка: канал и ЛС недоступны' };
+    }
+    const via: RoleDeliveryMethod = this.failChannelFor.has(userId) ? 'dm' : 'private_channel';
+    this.roleDeliveries.push({ userId, playerName, info, via });
+    return {
+      ok: true,
+      via,
+      channelId: via === 'private_channel' ? `role-channel-${userId}` : null,
+    };
   }
-  async sendRoundCancelledDM(userId: string, info: RoleDmInfo): Promise<void> {
-    this.cancelledDms.push({ userId, info });
+
+  async deliverRoundCancellation(userId: string, _playerName: string, info: RoleAssignmentInfo): Promise<void> {
+    this.cancellations.push({ userId, info });
+  }
+
+  async cleanupRoleChannels(): Promise<void> {
+    this.cleanupCalls += 1;
   }
 }
 

@@ -8,7 +8,7 @@ import {
   type Participant,
   type PreparingAnnouncement,
   type ResultAnnouncement,
-  type RoleDmInfo,
+  type RoleAssignmentInfo,
   type RosterUpdateAnnouncement,
   type RoundActiveAnnouncement,
   type StatusSnapshot,
@@ -103,8 +103,8 @@ export function preparingEmbed(data: PreparingAnnouncement): EmbedBuilder {
     .setColor(COLORS.preparing)
     .setTitle(`⏳ РАУНД №${data.roundNumber} — ПОДГОТОВКА`)
     .setDescription(
-      'Готовьтесь к игре! После подготовки роли будут розданы в **личные сообщения**.\n' +
-        'Никто, кроме вас, не узнает вашу роль.\n' +
+      'Готовьтесь к игре! После подготовки каждый получит роль в **своём приватном канале**.\n' +
+        'Этот канал виден только вам и боту — никто другой вашу роль не узнает.\n' +
         DIVIDER,
     )
     .addFields(
@@ -126,8 +126,8 @@ export function roundActiveEmbed(data: RoundActiveAnnouncement): EmbedBuilder {
     .setColor(COLORS.roundActive)
     .setTitle(`🎲 РАУНД №${data.roundNumber} НАЧАЛСЯ`)
     .setDescription(
-      'Роли назначены и отправлены в **личные сообщения**. Основной таймер запущен!\n' +
-        'Проверьте ЛС — и в игру.\n' +
+      'Роли назначены и выданы в **приватные каналы**. Основной таймер запущен!\n' +
+        'Проверьте свой канал роли (или ЛС, если канал создать не удалось) — и в игру.\n' +
         DIVIDER,
     )
     .addFields(
@@ -214,7 +214,7 @@ export function noticeEmbed(data: NoticeAnnouncement): EmbedBuilder {
 // Личные сообщения с ролями
 // ------------------------------------------------------------------
 
-export function maniacRoleEmbed(info: RoleDmInfo): EmbedBuilder {
+export function maniacRoleEmbed(info: RoleAssignmentInfo): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(COLORS.maniacRole)
     .setTitle('🔪 ВЫ — МАНЬЯК')
@@ -237,11 +237,11 @@ export function maniacRoleEmbed(info: RoleDmInfo): EmbedBuilder {
       { name: '🖥️ Сервер', value: info.guildName, inline: true },
       { name: '\u200b', value: '🩸 **Удачной охоты.** Никому не раскрывайте свою роль.', inline: false },
     )
-    .setFooter({ text: 'Это сообщение видите только вы • Maniac Game' })
+    .setFooter({ text: 'Приватный канал: видно только вам и боту • Maniac Game' })
     .setTimestamp();
 }
 
-export function sheriffRoleEmbed(info: RoleDmInfo): EmbedBuilder {
+export function sheriffRoleEmbed(info: RoleAssignmentInfo): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(COLORS.sheriffRole)
     .setTitle('⭐ ВЫ — ШЕРИФ')
@@ -262,15 +262,15 @@ export function sheriffRoleEmbed(info: RoleDmInfo): EmbedBuilder {
       { name: '🖥️ Сервер', value: info.guildName, inline: true },
       { name: '\u200b', value: '🛡️ **Удачи в выполнении задачи.**', inline: false },
     )
-    .setFooter({ text: 'Это сообщение видите только вы • Maniac Game' })
+    .setFooter({ text: 'Приватный канал: видно только вам и боту • Maniac Game' })
     .setTimestamp();
 }
 
-export function roleEmbed(info: RoleDmInfo): EmbedBuilder {
+export function roleEmbed(info: RoleAssignmentInfo): EmbedBuilder {
   return info.role === 'maniac' ? maniacRoleEmbed(info) : sheriffRoleEmbed(info);
 }
 
-export function roundCancelledEmbed(info: RoleDmInfo): EmbedBuilder {
+export function roundCancelledEmbed(info: RoleAssignmentInfo): EmbedBuilder {
   const roleName = info.role === 'maniac' ? 'маньяка' : 'шерифа';
   return new EmbedBuilder()
     .setColor(COLORS.warn)

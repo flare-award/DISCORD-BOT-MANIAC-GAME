@@ -36,23 +36,23 @@ describe('Полный игровой цикл (требование №15)', ()
     expect(h.messaging.initialRosters[0]!.startedAt).toBeTypeOf('number');
     expect(h.messaging.preparings).toHaveLength(1);
     expect(h.messaging.preparings[0]!.durationMinutes).toBe(12);
-    expect(h.messaging.roleDms).toHaveLength(0); // роли ещё не розданы
+    expect(h.messaging.roleDeliveries).toHaveLength(0); // роли ещё не розданы
 
     // 30 секунд — всё ещё подготовка, основной таймер не идёт.
     await h.advance(30_000);
     status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.PREPARING);
-    expect(h.messaging.roleDms).toHaveLength(0);
+    expect(h.messaging.roleDeliveries).toHaveLength(0);
 
     // Ещё 30 секунд — маньяк выбран, ЛС доставлено, основной таймер запущен.
     await h.advance(30_000);
     status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.ROUND_ACTIVE);
     expect(status?.roundDurationMinutes).toBe(12);
-    expect(h.messaging.roleDms).toHaveLength(1);
-    expect(h.messaging.roleDms[0]!.userId).toBe('1');
-    expect(h.messaging.roleDms[0]!.info.role).toBe('maniac');
-    expect(h.messaging.roleDms[0]!.info.durationMinutes).toBe(12);
+    expect(h.messaging.roleDeliveries).toHaveLength(1);
+    expect(h.messaging.roleDeliveries[0]!.userId).toBe('1');
+    expect(h.messaging.roleDeliveries[0]!.info.role).toBe('maniac');
+    expect(h.messaging.roleDeliveries[0]!.info.durationMinutes).toBe(12);
     expect(h.messaging.roundActives).toHaveLength(1);
     expect(h.messaging.roundActives[0]!.sheriffAssigned).toBe(false);
 
@@ -83,8 +83,8 @@ describe('Полный игровой цикл (требование №15)', ()
     await h.advance(60_000);
     expect(h.messaging.initialRosters).toHaveLength(1); // не дублируется
     expect(h.messaging.preparings).toHaveLength(2);
-    expect(h.messaging.roleDms).toHaveLength(2);
-    expect(h.messaging.roleDms[1]!.userId).toBe('2'); // '1' уже был маньяком
+    expect(h.messaging.roleDeliveries).toHaveLength(2);
+    expect(h.messaging.roleDeliveries[1]!.userId).toBe('2'); // '1' уже был маньяком
     status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.ROUND_ACTIVE);
 
@@ -142,9 +142,9 @@ describe('Режим шерифа', () => {
     h.voice.humans.push(participant('3'));
     await h.startAndPrepare();
 
-    expect(h.messaging.roleDms).toHaveLength(2);
-    const maniacDm = h.messaging.roleDms.find((dm) => dm.info.role === 'maniac')!;
-    const sheriffDm = h.messaging.roleDms.find((dm) => dm.info.role === 'sheriff')!;
+    expect(h.messaging.roleDeliveries).toHaveLength(2);
+    const maniacDm = h.messaging.roleDeliveries.find((dm) => dm.info.role === 'maniac')!;
+    const sheriffDm = h.messaging.roleDeliveries.find((dm) => dm.info.role === 'sheriff')!;
     expect(maniacDm.userId).toBe('1');
     expect(sheriffDm.userId).toBe('2');
     expect(maniacDm.userId).not.toBe(sheriffDm.userId);
@@ -185,9 +185,9 @@ describe('Режим шерифа', () => {
       await h.startAndPrepare();
       await h.manager.declareWin('maniac');
     }
-    const sheriffIds = h.messaging.roleDms.filter((dm) => dm.info.role === 'sheriff').map((dm) => dm.userId);
+    const sheriffIds = h.messaging.roleDeliveries.filter((dm) => dm.info.role === 'sheriff').map((dm) => dm.userId);
     expect(sheriffIds).toEqual(['2', '1', '1']); // '1' был шерифом дважды — это разрешено
-    const maniacIds = h.messaging.roleDms.filter((dm) => dm.info.role === 'maniac').map((dm) => dm.userId);
+    const maniacIds = h.messaging.roleDeliveries.filter((dm) => dm.info.role === 'maniac').map((dm) => dm.userId);
     expect(maniacIds).toEqual(['1', '2', '3']); // маньяки не повторяются
   });
 
@@ -197,8 +197,8 @@ describe('Режим шерифа', () => {
     await h.manager.setSheriffEnabled(true);
     await h.manager.setSheriffEnabled(false);
     await h.startAndPrepare();
-    expect(h.messaging.roleDms).toHaveLength(1);
-    expect(h.messaging.roleDms[0]!.info.role).toBe('maniac');
+    expect(h.messaging.roleDeliveries).toHaveLength(1);
+    expect(h.messaging.roleDeliveries[0]!.info.role).toBe('maniac');
     await h.manager.declareWin('maniac');
     await h.manager.setSheriffEnabled(true);
     await h.manager.restartSession();
@@ -243,6 +243,6 @@ describe('Звуки: ошибки не ломают игру', () => {
     await h.advance(60_000);
     const status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.ROUND_ACTIVE);
-    expect(h.messaging.roleDms).toHaveLength(1);
+    expect(h.messaging.roleDeliveries).toHaveLength(1);
   });
 });

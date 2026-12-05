@@ -118,6 +118,19 @@ export class GameDatabase {
         PRIMARY KEY (guild_id, user_id)
       );
 
+      CREATE TABLE IF NOT EXISTS role_channels (
+        guild_id   TEXT NOT NULL,
+        user_id    TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (guild_id, user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS role_delivery_meta (
+        guild_id    TEXT PRIMARY KEY,
+        category_id TEXT
+      );
+
       CREATE INDEX IF NOT EXISTS idx_rounds_guild ON rounds(guild_id, session_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_guild ON sessions(guild_id);
     `);
@@ -347,6 +360,59 @@ export class GameDatabase {
       maniacWins: row.maniac_wins,
       survivorWins: row.survivor_wins,
     };
+  }
+
+  // ---- Приватные каналы выдачи ролей ----
+
+  getRoleChannel(guildId: string, userId: string): string | null {
+    const row = this.db
+      .prepare('SELECT channel_id FROM role_channels WHERE guild_id = ? AND user_id = ?')
+      .get(guildId, userId) as { channel_id: string } | undefined;
+    return row?.channel_id ?? null;
+  }
+
+  saveRoleChannel(guildId: string, userId: string, channelId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO role_channels (guild_id, user_id, channel_id, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id) DO UPDATE SET channel_id = excluded.channel_id, created_at = excluded.created_at`,
+      )
+      .run(guildId, userId, channelId, Date.now());
+  }
+
+  listRoleChannels(guildId: string): Array<{ userId: string; channelId: string }> {
+    const rows = this.db
+      .prepare('SELECT user_id, channel_id FROM role_channels WHERE guild_id = ?')
+      .all(guildId) as Array<{ user_id: string; channel_id: string }>;
+    return rows.map((row) => ({ userId: row.user_id, channelId: row.channel_id }));
+  }
+
+  deleteRoleChannel(guildId: string, userId: string): void {
+    this.db.prepare('DELETE FROM role_channels WHERE guild_id = ? AND user_id = ?').run(guildId, userId);
+  }
+
+  clearRoleChannels(guildId: string): void {
+    this.db.prepare('DELETE FROM role_channels WHERE guild_id = ?').run(guildId);
+  }
+
+  getRoleCategoryId(guildId: string): string | null {
+    const row = this.db
+      .prepare('SELECT category_id FROM role_delivery_meta WHERE guild_id = ?')
+      .get(guildId) as { category_id: string | null } | undefined;
+    return row?.category_id ?? null;
+  }
+
+  saveRoleCategoryId(guildId: string, categoryId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO role_delivery_meta (guild_id, category_id) VALUES (?, ?)
+         ON CONFLICT(guild_id) DO UPDATE SET category_id = excluded.category_id`,
+      )
+      .run(guildId, categoryId);
+  }
+
+  clearRoleCategoryId(guildId: string): void {
+    this.db.prepare('DELETE FROM role_delivery_meta WHERE guild_id = ?').run(guildId);
   }
 
   /** История раундов сервера (новые первыми). */

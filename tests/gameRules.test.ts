@@ -16,7 +16,7 @@ describe('Исключение повторных маньяков', () => {
     const maniacs: string[] = [];
     for (let round = 1; round <= 3; round += 1) {
       await h.startAndPrepare();
-      maniacs.push(h.messaging.roleDms[h.messaging.roleDms.length - 1]!.userId);
+      maniacs.push(h.messaging.roleDeliveries[h.messaging.roleDeliveries.length - 1]!.userId);
       await h.manager.declareWin('maniac');
     }
     expect(new Set(maniacs).size).toBe(3);
@@ -64,7 +64,7 @@ describe('Исключение повторных маньяков', () => {
     expect(h.messaging.resets).toBe(1);
     status = await h.manager.getStatus();
     expect(status?.roundNumber).toBe(1);
-    const lastDm = h.messaging.roleDms[h.messaging.roleDms.length - 1]!;
+    const lastDm = h.messaging.roleDeliveries[h.messaging.roleDeliveries.length - 1]!;
     expect(lastDm.userId).toBe('1');
     // Пожизненная статистика игроков при этом сохраняется.
     expect(h.db.getUserStats(GUILD_ID, '1')?.maniacWins).toBe(1);
@@ -91,10 +91,10 @@ describe('Исключение повторных маньяков', () => {
   });
 });
 
-describe('Личные сообщения: раунд не начинается без доставки ролей', () => {
-  it('ЛС маньяку не доставлено — основной таймер не запускается, история не пополняется', async () => {
+describe('Выдача ролей: раунд не начинается без доставки', () => {
+  it('роль не доставлена ни в канал, ни в ЛС — таймер не запускается, история не пополняется', async () => {
     const h = createHarness({ deterministic: true });
-    h.messaging.failDmFor = new Set(['1', '2', '3', '4']);
+    h.messaging.failDeliveryFor = new Set(['1', '2', '3', '4']);
     await h.join();
     const start = await h.manager.startRound();
     expect(start?.ok).toBe(true);
@@ -107,7 +107,12 @@ describe('Личные сообщения: раунд не начинается 
     expect(h.messaging.roundActives).toHaveLength(0);
     expect(h.messaging.results).toHaveLength(0);
     expect(h.db.listRounds(GUILD_ID)).toHaveLength(0);
-    expect(h.messaging.notices.some((n) => n.description.includes('личные сообщения'))).toBe(true);
+    const failureNotice = h.messaging.notices.find((n) => n.description.includes('Не удалось выдать роли'));
+    expect(failureNotice).toBeDefined();
+    // Подсказка упоминает оба способа и нужные права.
+    expect(failureNotice!.description).toContain('приватный канал');
+    expect(failureNotice!.description).toContain('Manage Channels');
+    expect(failureNotice!.description).toContain('Manage Roles');
     // Публично роль НЕ раскрывается: в уведомлениях нет ID участников.
     for (const notice of h.messaging.notices) {
       expect(notice.description).not.toMatch(/<@1>|Player1/);
@@ -118,18 +123,18 @@ describe('Личные сообщения: раунд не начинается 
     expect(h.messaging.results).toHaveLength(0);
 
     // Игроки открыли ЛС — повтор успешен.
-    h.messaging.failDmFor.clear();
+    h.messaging.failDeliveryFor.clear();
     await h.startAndPrepare();
     status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.ROUND_ACTIVE);
     expect(status?.roundNumber).toBe(1);
   });
 
-  it('ЛС шерифу не доставлено — раунд отменён, маньяку уходит отмена', async () => {
+  it('роль шерифа не доставлена — раунд отменён, маньяку уходит отмена', async () => {
     const h = createHarness({ deterministic: true, participants: [participant('1'), participant('2'), participant('3')] });
     await h.join();
     await h.manager.setSheriffEnabled(true);
-    h.messaging.failDmFor.add('2'); // шериф = второй участник
+    h.messaging.failDeliveryFor.add('2'); // шериф = второй участник
 
     const start = await h.manager.startRound();
     expect(start?.ok).toBe(true);
@@ -137,9 +142,9 @@ describe('Личные сообщения: раунд не начинается 
 
     const status = await h.manager.getStatus();
     expect(status?.state).toBe(GameState.LOBBY);
-    expect(h.messaging.roleDms).toHaveLength(1); // маньяк получил
-    expect(h.messaging.cancelledDms).toHaveLength(1); // …и получил отмену
-    expect(h.messaging.cancelledDms[0]!.userId).toBe('1');
+    expect(h.messaging.roleDeliveries).toHaveLength(1); // маньяк получил
+    expect(h.messaging.cancellations).toHaveLength(1); // …и получил отмену
+    expect(h.messaging.cancellations[0]!.userId).toBe('1');
     expect(h.messaging.roundActives).toHaveLength(0);
     expect(status?.maniacHistoryCount).toBe(0);
   });
@@ -245,7 +250,7 @@ describe('/restart_game отменяет все таймеры', () => {
     const restart = await h.manager.restartSession();
     expect(restart?.ok).toBe(true);
     await h.advance(60 * 60_000);
-    expect(h.messaging.roleDms).toHaveLength(0);
+    expect(h.messaging.roleDeliveries).toHaveLength(0);
     expect(h.messaging.roundActives).toHaveLength(0);
     expect(h.messaging.results).toHaveLength(0);
     expect(h.sounds.plays).toEqual(['game_start']);

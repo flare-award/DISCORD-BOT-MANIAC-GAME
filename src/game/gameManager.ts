@@ -14,6 +14,7 @@ import {
   type NoticeKind,
   type Participant,
   type Role,
+  type RoleDeliveryResult,
   type RoundEndReason,
   type RoundOutcome,
   type SoundName,
@@ -364,13 +365,13 @@ export class GameManager {
 
       return ok(
         `Раунд №${roundNumber}: подготовка ${this.deps.preparationSeconds} ${secondsWord(this.deps.preparationSeconds)} пошла. ` +
-          `Затем роли будут розданы в ЛС, и начнётся основной таймер на ${settings.roundMinutes} ${minutesWord(settings.roundMinutes)}.` +
+          `Затем роли будут выданы в приватные каналы (резерв — ЛС), и начнётся основной таймер на ${settings.roundMinutes} ${minutesWord(settings.roundMinutes)}.` +
           announcementWarning,
       );
     });
   }
 
-  /** Конец подготовки: свежий состав → выбор ролей → ЛС → основной таймер. */
+  /** Конец подготовки: свежий состав → выбор ролей → приватные каналы → основной таймер. */
   private async assignRoles(): Promise<void> {
     const s = this.state;
     if (s.state !== GameState.PREPARING || !s.prep) return; // устаревшее срабатывание
@@ -416,27 +417,28 @@ export class GameManager {
       }
     }
 
-    // ---- ЛС с ролями. Основной таймер НЕ стартует, пока все ЛС не доставлены. ----
-    const dmInfo = {
+    // ---- Выдача ролей: приватный канал на сервере → резервное ЛС.
+    //      Основной таймер НЕ стартует, пока роли не доставлены всем. ----
+    const roleInfo = {
       roundNumber: prep.roundNumber,
       durationMinutes: prep.durationMinutes,
       guildName: this.deps.guildName,
     };
 
-    const maniacDelivered = await this.trySendRoleDM(maniac.id, 'maniac', dmInfo);
-    if (!maniacDelivered) {
-      await this.abortPreparation(this.dmFailureText());
+    const maniacDelivery = await this.deliverRole(maniac, 'maniac', roleInfo);
+    if (!maniacDelivery.ok) {
+      await this.abortPreparation(this.deliveryFailureText());
       return;
     }
 
     if (sheriff) {
-      const sheriffDelivered = await this.trySendRoleDM(sheriff.id, 'sheriff', dmInfo);
-      if (!sheriffDelivered) {
+      const sheriffDelivery = await this.deliverRole(sheriff, 'sheriff', roleInfo);
+      if (!sheriffDelivery.ok) {
         // Маньяк уже получил роль — сообщаем ему об отмене, чтобы не было путаницы.
-        await this.safeSend('ЛС об отмене раунда', () =>
-          this.deps.messaging.sendRoundCancelledDM(maniac.id, { ...dmInfo, role: 'maniac' }),
+        await this.safeSend('сообщение об отмене раунда', () =>
+          this.deps.messaging.deliverRoundCancellation(maniac.id, maniac.displayName, { ...roleInfo, role: 'maniac' }),
         );
-        await this.abortPreparation(this.dmFailureText());
+        await this.abortPreparation(this.deliveryFailureText());
         return;
       }
     }
@@ -503,25 +505,37 @@ export class GameManager {
     );
   }
 
-  private async trySendRoleDM(userId: string, role: Role, info: { roundNumber: number; durationMinutes: number; guildName: string }): Promise<boolean> {
+  private async deliverRole(
+    participant: Participant,
+    role: Role,
+    info: { roundNumber: number; durationMinutes: number; guildName: string },
+  ): Promise<RoleDeliveryResult> {
     try {
-      const delivered = await this.deps.messaging.sendRoleDM(userId, { ...info, role });
-      if (!delivered) {
-        this.logger.warn(`ЛС с ролью «${role}» не доставлено пользователю ${userId} (закрытые ЛС?).`);
+      const result = await this.deps.messaging.deliverRole(participant.id, participant.displayName, { ...info, role });
+      if (result.ok) {
+        this.logger.info(
+          `Роль «${role}» выдана игроку ${participant.id} ` +
+            `(${result.via === 'private_channel' ? `приватный канал ${result.channelId}` : 'резервное ЛС'})`,
+        );
+      } else {
+        this.logger.warn(`Роль «${role}» не доставлена игроку ${participant.id}: ${result.error ?? 'причина неизвестна'}`);
       }
-      return delivered;
+      return result;
     } catch (error) {
-      this.logger.error(`Ошибка отправки ЛС с ролью «${role}» пользователю ${userId}`, error);
-      return false;
+      this.logger.error(`Ошибка выдачи роли «${role}» игроку ${participant.id}`, error);
+      return { ok: false, via: null, error: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  private dmFailureText(): string {
+  private deliveryFailureText(): string {
     return (
-      '📵 Не удалось доставить личные сообщения с ролями — раунд отменён, основной таймер не запускался.\n' +
-      'Участникам нужно разрешить ЛС от участников сервера (Настройки → Конфиденциальность), ' +
-      'после чего повторите `/start_game`.\n' +
-      'Кому именно не доставлено сообщение — смотрите в логах бота (роли не раскрываются публично).'
+      '📵 Не удалось выдать роли — раунд отменён, основной таймер не запускался.\n' +
+      'Бот пытался создать **приватный канал роли** и отправить **резервное ЛС**, но оба способа не сработали.\n\n' +
+      'Что проверить:\n' +
+      '• права бота **Manage Channels** и **Manage Roles** — нужны для приватных каналов;\n' +
+      '• либо участникам разрешить ЛС от участников сервера (Настройки → Конфиденциальность).\n\n' +
+      'После исправления повторите `/start_game`. ' +
+      'Кому именно не доставлена роль — смотрите в логах бота (публично роли не раскрываются).'
     );
   }
 
@@ -663,12 +677,20 @@ export class GameManager {
       this.state = resetSessionState(s, this.deps.voice.isConnected());
       this.persist();
 
+      // 5. Удаляем приватные каналы ролей прошлой сессии.
+      try {
+        await this.deps.messaging.cleanupRoleChannels();
+      } catch (error) {
+        this.logger.error('Не удалось удалить приватные каналы ролей при сбросе', error);
+      }
+
       await this.safeSend('объявление сброса', () => this.deps.messaging.announceSessionReset());
 
       this.logger.info('Игровая сессия полностью сброшена (/restart_game).');
       return ok(
         hadAnything
-          ? '🔄 Сессия сброшена: таймеры остановлены, номер раунда, история маньяков, счёт и состав обнулены.\n' +
+          ? '🔄 Сессия сброшена: таймеры остановлены, номер раунда, история маньяков, счёт и состав обнулены, ' +
+              'приватные каналы ролей удалены.\n' +
               'Настройки (канал, длительность, шериф) сохранены. Бот остаётся в голосовом канале.\n' +
               'Следующий `/start_game` начнёт игру с чистого листа и заново опубликует состав.'
           : 'Сессия и так пуста — сбрасывать нечего. Настройки сохранены. Используйте `/game`, чтобы подключиться.',
