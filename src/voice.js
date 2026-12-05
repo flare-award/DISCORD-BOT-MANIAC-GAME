@@ -19,6 +19,22 @@ const SAMPLE_RATE = 48_000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 
+export function validateVoiceDependencies({ sttCommand = '', ttsCommand = '' } = {}) {
+  const missing = [];
+  if (!String(sttCommand).trim()) missing.push('VOICE_STT_COMMAND');
+  if (!String(ttsCommand).trim()) missing.push('VOICE_TTS_COMMAND');
+
+  if (String(ttsCommand).trim()) {
+    try {
+      prism.FFmpeg.getInfo();
+    } catch {
+      missing.push('ffmpeg в PATH');
+    }
+  }
+
+  return missing;
+}
+
 function createWavHeader(dataLength) {
   const header = Buffer.alloc(44);
   header.write('RIFF', 0);
@@ -76,6 +92,7 @@ export class VoiceEchoSession {
     this.speechQueue = [];
     this.drainPromise = null;
     this.onSpeakingStart = (userId) => {
+      this.logger.log(`[voice] speaking start: ${userId}`);
       if (userId === this.sourceUserId) void this.captureSourceSpeech();
     };
   }
@@ -109,6 +126,7 @@ export class VoiceEchoSession {
     });
     this.connection.subscribe(this.player);
     this.connection.receiver.speaking.on('start', this.onSpeakingStart);
+    this.logger.log(`[voice] подключён к каналу ${this.voiceChannel.name ?? this.voiceChannel.id}; ожидаю речь пользователя ${this.sourceUserId}`);
 
     return this;
   }
@@ -143,12 +161,21 @@ export class VoiceEchoSession {
       }
 
       const dataLength = chunks.reduce((total, chunk) => total + chunk.length, 0);
-      if (dataLength < SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 0.08) return;
+      this.logger.log(`[voice] получено PCM-аудио: ${dataLength} байт`);
+      if (dataLength < SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 0.08) {
+        this.logger.warn('[voice] аудиофрагмент слишком короткий, пропускаю.');
+        return;
+      }
 
       wavPath = path.join(this.tempDir, `input-${randomUUID()}.wav`);
       await fs.writeFile(wavPath, pcmToWav(chunks));
       const transcript = await transcribeWav(wavPath, this.sttCommand);
-      if (transcript) this.enqueue(transcript);
+      if (transcript) {
+        this.logger.log(`[voice] STT распознал текст длиной ${transcript.length}`);
+        this.enqueue(transcript);
+      } else {
+        this.logger.warn('[voice] STT не вернул текст. Проверьте модель и язык распознавания.');
+      }
     } catch (error) {
       if (!this.stopping) this.logger.error('[voice] ошибка распознавания:', error);
     } finally {
@@ -182,14 +209,19 @@ export class VoiceEchoSession {
       if (!text) continue;
 
       await this.announce(text);
-      if (!this.ttsCommand || !this.player) continue;
+      if (!this.ttsCommand || !this.player) {
+        this.logger.warn('[voice] TTS не настроен или аудиоплеер недоступен; текст опубликован, но звук не воспроизведён.');
+        continue;
+      }
 
       const outputPath = path.join(this.tempDir, `output-${randomUUID()}.wav`);
       try {
+        this.logger.log('[voice] запускаю TTS...');
         await synthesizeSpeech(text, outputPath, this.ttsCommand);
         const resource = createAudioResource(outputPath, { inputType: StreamType.Arbitrary });
         this.player.play(resource);
         await entersState(this.player, AudioPlayerStatus.Idle, 120_000);
+        this.logger.log('[voice] TTS-аудио воспроизведено.');
       } catch (error) {
         if (!this.stopping) this.logger.error('[voice] ошибка TTS:', error);
       } finally {

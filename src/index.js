@@ -11,7 +11,7 @@ import { readConfig } from './config.js';
 import { commandData } from './commands.js';
 import { DEFAULT_ECHO_LABEL, shouldEchoMessage } from './text.js';
 import { buildMirrorEditPayloads, buildMirrorPayloads, hasEchoableMessage } from './mirror.js';
-import { VoiceEchoSession } from './voice.js';
+import { validateVoiceDependencies, VoiceEchoSession } from './voice.js';
 
 let config;
 try {
@@ -123,6 +123,14 @@ async function joinVoice(interaction) {
   }
   if (!voiceConsentGiven) {
     await interaction.editReply('Сначала сам Izumrudik должен выполнить `/voice-consent mode:on`. Без его согласия голосовой режим не подключается.');
+    return;
+  }
+
+  const missingVoiceDependencies = validateVoiceDependencies(config);
+  if (missingVoiceDependencies.length > 0) {
+    await interaction.editReply(
+      `Голосовой режим не запущен: не настроены ${missingVoiceDependencies.join(', ')}. Заполните VOICE_STT_COMMAND и VOICE_TTS_COMMAND в .env, установите ffmpeg и перезапустите бота.`,
+    );
     return;
   }
 
