@@ -1,0 +1,12 @@
+# Stable Discord client with voice support (PyNaCl/Opus)
+discord.py[voice]==2.7.1
+
+# Discord voice receive extension. This extension is currently alpha upstream;
+# pin the published release so installs are reproducible.
+discord-ext-voice-recv==0.5.2a179
+
+# Local, offline speech recognition
+vosk==0.3.45
+
+# .env loading
+python-dotenv>=1.0,<2.0
