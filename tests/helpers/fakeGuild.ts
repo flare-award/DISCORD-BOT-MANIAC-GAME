@@ -30,6 +30,14 @@ export interface FakeGuild {
   createCalls: () => number;
   /** Заставить API отклонить создание канала с таким именем. */
   rejectName: (name: string) => void;
+  /** API всегда отклоняет создание каналов этого типа (например, нет прав). */
+  failCreate: (type: number) => void;
+  /** API отклоняет первые n попыток создать текстовый канал (проверка повторов). */
+  failNextTextCreates: (count: number) => void;
+  /** Причины (reason), переданные в API при создании каналов — для проверки анонимности. */
+  readonly createReasons: string[];
+  /** Темы созданных каналов. */
+  readonly topics: string[];
   /** «Удалить канал вручную». */
   removeChannel: (id: string) => void;
   /** Запретить боту менять права канала (Missing Permissions). */
@@ -51,6 +59,10 @@ export function fakeGuild(): FakeGuild {
   const secureFails = new Set<string>();
   const sendFails = new Set<string>();
   const deleteFails = new Set<string>();
+  const createFails = new Set<number>();
+  const createReasons: string[] = [];
+  const topics: string[] = [];
+  let textCreateFails = 0;
   let counter = 0;
   let createCalls = 0;
   let messageCounter = 0;
@@ -118,6 +130,8 @@ export function fakeGuild(): FakeGuild {
           const found = channels.get(id);
           return found ? { id: found.id, name: found.name } : undefined;
         },
+        some: (predicate: (channel: { id: string; name: string; type: number }) => boolean) =>
+          [...channels.values()].some((c) => predicate({ id: c.id, name: c.name, type: c.type })),
       },
       fetch: async (id: string) => {
         const found = channels.get(id);
@@ -129,8 +143,19 @@ export function fakeGuild(): FakeGuild {
         type: number;
         parent?: string | null;
         permissionOverwrites: unknown[];
+        topic?: string;
+        reason?: string;
       }) => {
         createCalls += 1;
+        if (options.reason) createReasons.push(options.reason);
+        if (options.topic) topics.push(options.topic);
+        if (createFails.has(options.type)) {
+          throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+        }
+        if (options.type === 0 && textCreateFails > 0) {
+          textCreateFails -= 1;
+          throw Object.assign(new Error('Invalid Form Body: channel name'), { code: 50035 });
+        }
         if (rejected.has(options.name)) {
           throw Object.assign(new Error('Invalid Form Body: channel name'), { code: 50035 });
         }
@@ -158,6 +183,12 @@ export function fakeGuild(): FakeGuild {
     },
     createCalls: () => createCalls,
     rejectName: (name: string) => rejected.add(name),
+    failCreate: (type: number) => createFails.add(type),
+    failNextTextCreates: (count: number) => {
+      textCreateFails = count;
+    },
+    createReasons,
+    topics,
     removeChannel: (id: string) => channels.delete(id),
     failSecure: (id: string) => secureFails.add(id),
     failSend: (id: string) => sendFails.add(id),

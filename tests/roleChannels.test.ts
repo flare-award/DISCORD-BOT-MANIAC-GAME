@@ -1,7 +1,12 @@
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { GameDatabase } from '../src/db/database.js';
-import { ROLE_CATEGORY_NAME, RoleChannelManager, sanitizeChannelName } from '../src/discord/roleChannels.js';
+import {
+  anonymousChannelName,
+  ROLE_CATEGORY_NAME,
+  ROLE_CHANNEL_TOPIC,
+  RoleChannelManager,
+} from '../src/discord/roleChannels.js';
 import { Logger } from '../src/logger.js';
 import { FAKE_BOT_ID, FAKE_EVERYONE_ID, FAKE_GUILD_ID, fakeClient, fakeGuild } from './helpers/fakeGuild.js';
 
@@ -19,24 +24,31 @@ function setup() {
   return { db, fg, manager };
 }
 
-describe('sanitizeChannelName', () => {
-  it('приводит имя к формату Discord', () => {
-    expect(sanitizeChannelName('Maronnix')).toBe('maronnix');
-    expect(sanitizeChannelName('Иван Петров')).toBe('иван-петров');
-    expect(sanitizeChannelName('Player #1 [RU]')).toBe('player-1-ru');
-    expect(sanitizeChannelName('   ')).toBe('player');
-    expect(sanitizeChannelName('a'.repeat(100)).length).toBe(60);
+describe('anonymousChannelName', () => {
+  it('имя канала не содержит ни никнейма, ни ID — только случайный код', () => {
+    const name = anonymousChannelName();
+    expect(name).toMatch(/^роль-[0-9a-f]{6}$/);
+    expect(name).not.toContain('ivan');
+    expect(name).not.toContain('6909');
+  });
+
+  it('имена не повторяются', () => {
+    const names = new Set(Array.from({ length: 200 }, () => anonymousChannelName()));
+    expect(names.size).toBeGreaterThan(190);
   });
 });
 
 describe('RoleChannelManager: приватные каналы ролей', () => {
   it('создаёт канал, скрытый от @everyone и видимый игроку и боту', async () => {
     const { fg, manager, db } = setup();
-    const channelId = await manager.postRole('111122226909', 'Ivan', { content: '<@111122226909>', embeds: [] });
+    const channelId = await manager.postRole('111122226909', { embeds: [] });
 
     const channel = fg.createdChannels.find((c) => c.type === ChannelType.GuildText)!;
     expect(channel.id).toBe(channelId);
-    expect(channel.name).toBe('роль-ivan-6909');
+    // Анонимное имя: ни никнейма, ни ID игрока.
+    expect(channel.name).toMatch(/^роль-[0-9a-f]{6}$/);
+    expect(channel.name).not.toContain('111122226909');
+    expect(channel.name).not.toContain('6909');
 
     const everyone = channel.overwrites.find((o) => o.id === EVERYONE)!;
     expect(everyone.deny).toContain(PermissionFlagsBits.ViewChannel);
@@ -58,8 +70,8 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('переиспользует канал между выдачами (новый не создаётся)', async () => {
     const { fg, manager, db } = setup();
-    const first = await manager.postRole('u1', 'Ivan', { content: 'раз' });
-    const second = await manager.postRole('u1', 'Ivan', { content: 'два' });
+    const first = await manager.postRole('u1', { content: 'раз' });
+    const second = await manager.postRole('u1', { content: 'два' });
     expect(second).toBe(first);
     const textChannels = fg.createdChannels.filter((c) => c.type === ChannelType.GuildText);
     expect(textChannels).toHaveLength(1);
@@ -69,8 +81,8 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('категория создаётся один раз и используется для всех каналов', async () => {
     const { fg, manager, db } = setup();
-    await manager.postRole('u1', 'Ivan', { content: 'a' });
-    await manager.postRole('u2', 'Petr', { content: 'b' });
+    await manager.postRole('u1', { content: 'a' });
+    await manager.postRole('u2', { content: 'b' });
     const categories = fg.createdChannels.filter((c) => c.type === ChannelType.GuildCategory);
     expect(categories).toHaveLength(1);
     expect(categories[0]!.name).toBe(ROLE_CATEGORY_NAME);
@@ -81,30 +93,47 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('канал удалён вручную — создаётся заново', async () => {
     const { fg, manager, db } = setup();
-    const first = await manager.postRole('u1', 'Ivan', { content: 'a' });
+    const first = await manager.postRole('u1', { content: 'a' });
     fg.removeChannel(first);
-    const second = await manager.postRole('u1', 'Ivan', { content: 'b' });
+    const second = await manager.postRole('u1', { content: 'b' });
     expect(second).not.toBe(first);
     expect(db.getRoleChannel(GUILD, 'u1')).toBe(second);
     db.close();
   });
 
-  it('неподходящее имя — резервное имя role-<id>', async () => {
+  it('API отклонил имя — бот пробует другое анонимное имя', async () => {
     const { fg, manager, db } = setup();
-    fg.rejectName('роль-ivan-6909');
-    const channelId = await manager.postRole('111122226909', 'Ivan', { content: 'a' });
+    fg.failNextTextCreates(2);
+    const channelId = await manager.postRole('u1', { embeds: [] });
     const channel = fg.createdChannels.find((c) => c.id === channelId)!;
-    expect(channel.name).toBe('role-111122226909');
+    expect(channel.name).toMatch(/^роль-[0-9a-f]{6}$/);
+    expect(channel.name).not.toContain('u1');
     db.close();
   });
 
   it('нет прав на канал — ошибка с понятным текстом (для перехода на ЛС)', async () => {
     const { fg, manager, db } = setup();
-    fg.rejectName('роль-ivan-6909');
-    fg.rejectName('role-111122226909');
-    await expect(manager.postRole('111122226909', 'Ivan', { content: 'a' })).rejects.toThrow(
-      'не удалось создать приватный канал',
-    );
+    fg.failCreate(ChannelType.GuildText);
+    await expect(manager.postRole('u1', { embeds: [] })).rejects.toThrow('не удалось создать приватный канал');
+    db.close();
+  });
+
+  it('тема канала и причины в аудит-логе не раскрывают игрока', async () => {
+    const { fg, manager, db } = setup();
+    await manager.postRole('111122226909', { embeds: [] });
+    await manager.postRole('111122226909', { embeds: [] }); // повторное применение прав
+
+    expect(fg.topics.length).toBeGreaterThan(0);
+    for (const topic of fg.topics) {
+      expect(topic).toBe(ROLE_CHANNEL_TOPIC);
+      expect(topic).not.toContain('111122226909');
+      expect(topic.toLowerCase()).not.toContain('ivan');
+    }
+    expect(fg.createReasons.length).toBeGreaterThan(0);
+    for (const reason of fg.createReasons) {
+      expect(reason).not.toContain('111122226909');
+      expect(reason.toLowerCase()).not.toContain('ivan');
+    }
     db.close();
   });
 
@@ -117,8 +146,8 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('cleanup удаляет каналы и категорию и чистит БД', async () => {
     const { fg, manager, db } = setup();
-    const a = await manager.postRole('u1', 'Ivan', { content: 'a' });
-    const b = await manager.postRole('u2', 'Petr', { content: 'b' });
+    const a = await manager.postRole('u1', { content: 'a' });
+    const b = await manager.postRole('u2', { content: 'b' });
     expect(db.listRoleChannels(GUILD)).toHaveLength(2);
     expect(db.getRoleCategoryId(GUILD)).not.toBeNull();
 
@@ -135,12 +164,12 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('канал сделали публичным вручную — права восстанавливаются перед выдачей роли', async () => {
     const { fg, manager, db } = setup();
-    const id = await manager.postRole('u1', 'Ivan', { content: 'a' });
+    const id = await manager.postRole('u1', { content: 'a' });
     const channel = fg.createdChannels.find((c) => c.id === id)!;
     // Админ «сломал» приватность: убрал запрет для @everyone.
     channel.overwrites = [{ id: EVERYONE, allow: [PermissionFlagsBits.ViewChannel] }];
 
-    await manager.postRole('u1', 'Ivan', { content: 'b' });
+    await manager.postRole('u1', { content: 'b' });
 
     expect(channel.securedCalls).toBe(1);
     const everyone = channel.overwrites.find((o) => o.id === EVERYONE)!;
@@ -152,28 +181,35 @@ describe('RoleChannelManager: приватные каналы ролей', () =>
 
   it('права канала восстановить нельзя — роль в него НЕ пишется (уйдёт в ЛС)', async () => {
     const { fg, manager, db } = setup();
-    const id = await manager.postRole('u1', 'Ivan', { content: 'a' });
+    const id = await manager.postRole('u1', { content: 'a' });
     fg.failSecure(id);
 
-    await expect(manager.postRole('u1', 'Ivan', { content: 'b' })).rejects.toThrow('Missing Permissions');
+    await expect(manager.postRole('u1', { content: 'b' })).rejects.toThrow('Missing Permissions');
     const channel = fg.createdChannels.find((c) => c.id === id)!;
     expect(channel.sent).toHaveLength(1); // второе сообщение не отправлено
     db.close();
   });
 
-  it('однофамильцы получают разные каналы', async () => {
+  it('однофамильцы получают разные каналы, и по именам их не различить', async () => {
     const { fg, manager, db } = setup();
-    const a = await manager.postRole('111111111111111111', 'Ivan', { content: 'a' });
-    const b = await manager.postRole('222222222222222222', 'Ivan', { content: 'b' });
+    const a = await manager.postRole('111111111111111111', { embeds: [] });
+    const b = await manager.postRole('222222222222222222', { embeds: [] });
     expect(a).not.toBe(b);
     const names = fg.createdChannels.filter((c) => c.type === ChannelType.GuildText).map((c) => c.name);
-    expect(names).toEqual(['роль-ivan-1111', 'роль-ivan-2222']);
+    expect(names).toHaveLength(2);
+    expect(names[0]).not.toBe(names[1]);
+    for (const name of names) {
+      expect(name).toMatch(/^роль-[0-9a-f]{6}$/);
+      expect(name.toLowerCase()).not.toContain('ivan');
+      expect(name).not.toContain('1111');
+      expect(name).not.toContain('2222');
+    }
     db.close();
   });
 
   it('cleanup идемпотентен и переживает уже удалённые каналы', async () => {
     const { fg, manager, db } = setup();
-    const a = await manager.postRole('u1', 'Ivan', { content: 'a' });
+    const a = await manager.postRole('u1', { content: 'a' });
     fg.removeChannel(a);
     await manager.cleanup();
     await manager.cleanup();

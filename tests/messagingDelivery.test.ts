@@ -64,7 +64,8 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
     const channel = fg.createdChannels.find((c) => c.id === result.channelId)!;
     expect(channel.type).toBe(ChannelType.GuildText);
     expect(channel.sent).toHaveLength(1);
-    expect(channel.sent[0]!.content).toBe('<@u1>');
+    // Без упоминания: оно показывало бы никнейм игрока в канале.
+    expect(channel.sent[0]!.content).toBeUndefined();
     const embed = channel.sent[0]!.embeds![0] as {
       data: { title?: string; fields?: Array<{ name: string; value: string }> };
     };
@@ -77,8 +78,7 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
 
   it('нет прав на создание канала — роль уходит в ЛС', async () => {
     const { fg, fc, messaging, db, announceId } = setup();
-    fg.rejectName('роль-ivan-2222');
-    fg.rejectName('role-u12222');
+    fg.failCreate(ChannelType.GuildText);
 
     const result = await messaging.deliverRole('u12222', 'Ivan', maniacInfo);
 
@@ -114,8 +114,7 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
 
   it('канал и ЛС недоступны — ok=false с обеими причинами', async () => {
     const { fg, fc, messaging, db } = setup();
-    fg.rejectName('роль-ivan-2222');
-    fg.rejectName('role-u12222');
+    fg.failCreate(ChannelType.GuildText);
     fc.closeDm('u12222');
 
     const result = await messaging.deliverRole('u12222', 'Ivan', maniacInfo);
@@ -267,8 +266,7 @@ describe('DiscordMessaging: удаление объявлений этапов',
 describe('Уборка при полностью неудачной выдаче роли', () => {
   it('пустая категория не остаётся на сервере, если роль ушла в ЛС', async () => {
     const { fg, fc, messaging, announceId, db } = setup();
-    fg.rejectName('роль-ivan-2222');
-    fg.rejectName('role-u12222');
+    fg.failCreate(ChannelType.GuildText);
     fc.closeDm('u12222');
 
     const result = await messaging.deliverRole('u12222', 'Ivan', maniacInfo);
@@ -280,6 +278,64 @@ describe('Уборка при полностью неудачной выдаче
 
     expect(fg.createdChannels.map((c) => c.id)).toEqual([announceId]);
     expect(db.getRoleCategoryId(FAKE_GUILD_ID)).toBeNull();
+    db.close();
+  });
+});
+
+describe('Анонимность канала роли', () => {
+  it('ни имя канала, ни тема, ни сообщение не содержат никнейм или ID игрока', async () => {
+    const { fg, messaging, db } = setup();
+    const userId = '828128444512206909';
+    const result = await messaging.deliverRole(userId, 'maronnix', maniacInfo);
+    expect(result.ok).toBe(true);
+
+    const channel = fg.createdChannels.find((c) => c.id === result.channelId)!;
+    expect(channel.name).toMatch(/^роль-[0-9a-f]{6}$/);
+
+    const serialized = JSON.stringify({
+      name: channel.name,
+      topics: fg.topics,
+      reasons: fg.createReasons,
+      messages: channel.sent.map((m) => ({ content: m.content, embeds: m.embeds })),
+    });
+    expect(serialized).not.toContain('maronnix');
+    expect(serialized).not.toContain(userId);
+    expect(serialized).not.toContain('6909');
+    expect(serialized).not.toContain('<@');
+    db.close();
+  });
+
+  it('сообщение об отмене раунда тоже без упоминания игрока', async () => {
+    const { fg, messaging, db } = setup();
+    const userId = '828128444512206909';
+    const delivery = await messaging.deliverRole(userId, 'maronnix', maniacInfo);
+    await messaging.deliverRoundCancellation(userId, 'maronnix', maniacInfo);
+
+    const channel = fg.createdChannels.find((c) => c.id === delivery.channelId)!;
+    expect(channel.sent).toHaveLength(2);
+    for (const message of channel.sent) {
+      expect(message.content).toBeUndefined();
+      expect(JSON.stringify(message.embeds)).not.toContain('maronnix');
+    }
+    db.close();
+  });
+
+  it('имена каналов разных игроков не связаны с их порядком или ID', async () => {
+    const { fg, messaging, db } = setup();
+    await messaging.deliverRole('111111111111111111', 'Ivan', maniacInfo);
+    await messaging.deliverRole('222222222222222222', 'Ivan', { ...maniacInfo, role: 'sheriff' });
+
+    const names = fg.createdChannels
+      .filter((c) => c.type === ChannelType.GuildText && c.id !== 'announce')
+      .map((c) => c.name);
+    expect(names).toHaveLength(2);
+    expect(names[0]).not.toBe(names[1]);
+    // В имени нет ни роли, ни намёка на игрока.
+    for (const name of names) {
+      expect(name).toMatch(/^роль-[0-9a-f]{6}$/);
+      expect(name).not.toContain('maniac');
+      expect(name).not.toContain('sheriff');
+    }
     db.close();
   });
 });

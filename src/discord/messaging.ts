@@ -147,11 +147,9 @@ export class DiscordMessaging implements MessagingPort {
     const embed = roleEmbed(info);
 
     try {
-      const channelId = await this.roleChannels.postRole(userId, playerName, {
-        // Упоминание даёт игроку уведомление о новой роли.
-        content: `<@${userId}>`,
-        embeds: [embed],
-      });
+      // Без упоминания: оно показывало бы никнейм игрока внутри канала.
+      // Игрок видит новый непрочитанный канал, а публичное объявление просит проверить роль.
+      const channelId = await this.roleChannels.postRole(userId, { embeds: [embed] });
       return { ok: true, via: 'private_channel', channelId };
     } catch (error) {
       const channelError = error instanceof Error ? error.message : String(error);
@@ -175,10 +173,7 @@ export class DiscordMessaging implements MessagingPort {
   async deliverRoundCancellation(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<void> {
     const embed = roundCancelledEmbed(info);
     try {
-      const posted = await this.roleChannels.postToExisting(userId, {
-        content: `<@${userId}>`,
-        embeds: [embed],
-      });
+      const posted = await this.roleChannels.postToExisting(userId, { embeds: [embed] });
       if (posted) return;
     } catch (error) {
       this.logger.warn(`Не удалось сообщить об отмене в канал игрока ${playerName}`, error);

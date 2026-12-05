@@ -98,7 +98,11 @@ describe('Сквозной цикл с реальными адаптерами: 
     const roleChannels = h.roleChannelList();
     expect(roleChannels).toHaveLength(1);
     const roleChannel = roleChannels[0]!;
-    expect(roleChannel.name).toBe('роль-ivan-0001');
+    // Имя канала анонимное: ни никнейма, ни ID игрока.
+    expect(roleChannel.name).toMatch(/^роль-[0-9a-f]{6}$/);
+    expect(roleChannel.name.toLowerCase()).not.toContain('ivan');
+    expect(roleChannel.name).not.toContain('100000000000000001');
+    expect(roleChannel.sent[0]!.content).toBeUndefined(); // без упоминания игрока
     expect(roleChannel.sent).toHaveLength(1);
     const roleEmbed = roleChannel.sent[0]!.embeds![0] as { data: { title?: string } };
     expect(roleEmbed.data.title).toContain('МАНЬЯК');
@@ -140,7 +144,13 @@ describe('Сквозной цикл с реальными адаптерами: 
     await h.manager.startRound();
     await h.advance(60_000);
     expect(h.roleChannelList()).toHaveLength(1);
-    expect(h.roleChannelList()[0]!.name).toBe('роль-petr-0002'); // маньяк не повторяется
+    // Маньяк не повторяется, а имя канала снова анонимное и другое.
+    const secondChannel = h.roleChannelList()[0]!;
+    expect(secondChannel.name).toMatch(/^роль-[0-9a-f]{6}$/);
+    expect(secondChannel.name).not.toBe(roleChannel.name);
+    const secondEmbed = secondChannel.sent[0]!.embeds![0] as { data: { title?: string } };
+    expect(secondEmbed.data.title).toContain('МАНЬЯК');
+    expect(h.db.getUserStats(h.fg.guild.id, '200000000000000002')?.maniacCount).toBe(1);
     const after = await h.manager.getStatus();
     expect(after?.state).toBe(GameState.ROUND_ACTIVE);
     expect(after?.roundNumber).toBe(2);

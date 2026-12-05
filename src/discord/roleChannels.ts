@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   ChannelType,
   PermissionFlagsBits,
@@ -14,6 +15,14 @@ import type { Logger } from '../logger.js';
 /** Название категории, в которой живут приватные каналы ролей. */
 export const ROLE_CATEGORY_NAME = '🎮 Maniac Game — роли';
 
+/** Тема канала: без имён и ID — её видно в настройках канала. */
+export const ROLE_CHANNEL_TOPIC =
+  'Приватный канал вашей роли в игре «Маньяк». Виден только вам и боту. Удаляется после раунда.';
+
+/** Причины в аудит-логе Discord: без имён и ID игроков. */
+const AUDIT_CREATE = 'Maniac Game: приватный канал роли';
+const AUDIT_SECURE = 'Maniac Game: права приватного канала роли';
+
 /** DiscordAPIError 10003 Unknown Channel — канал удалён вручную. */
 function isUnknownChannel(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: number }).code === 10003;
@@ -23,24 +32,20 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Имя канала Discord: нижний регистр, без пробелов и служебных символов. */
-export function sanitizeChannelName(name: string): string {
-  const cleaned = name
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^\p{L}\p{N}_-]/gu, '')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return cleaned || 'player';
+/**
+ * Анонимное имя канала: `роль-<случайный код>`.
+ * Ни никнейма, ни ID игрока — по имени канала нельзя понять, чья это роль.
+ */
+export function anonymousChannelName(): string {
+  return `роль-${randomBytes(3).toString('hex')}`;
 }
 
 /**
  * Приватные каналы выдачи ролей: по одному на игрока.
  *
  * Канал виден ТОЛЬКО этому игроку и боту (@everyone — View Channel запрещён).
- * Канал переиспользуется между раундами и после перезапуска бота (ID хранится в БД),
- * удаляется при /restart_game.
+ * Имя канала анонимное (`роль-a3f9c1`), в теме и причинах аудит-лога тоже нет имён.
+ * Канал живёт до конца раунда, затем удаляется вместе с категорией.
  *
  * Важное ограничение Discord: участники с правом Administrator видят любые каналы —
  * скрыть от них невозможно. Обычные игроки канал не видят и не знают о его существовании.
@@ -116,14 +121,22 @@ export class RoleChannelManager {
    * права восстанавливаются, а при ошибке выдача уходит в резервное ЛС.
    */
   private async secure(channel: TextChannel, userId: string): Promise<void> {
-    await channel.permissionOverwrites.set(
-      this.overwrites(userId),
-      `Maniac Game: приватность канала роли для ${userId}`,
-    );
+    await channel.permissionOverwrites.set(this.overwrites(userId), AUDIT_SECURE);
+  }
+
+  /** Свободное анонимное имя: случайный код, не занятый другим каналом сервера. */
+  private pickChannelName(): string {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const name = anonymousChannelName();
+      const taken = this.guild.channels.cache.some((channel) => channel?.name === name);
+      if (!taken) return name;
+    }
+    // Крайне маловероятно: 8 совпадений подряд. Добавляем энтропии.
+    return `роль-${randomBytes(6).toString('hex')}`;
   }
 
   /** Существующий канал игрока или новый. Бросает ошибку, если создать нельзя. */
-  private async ensureChannel(userId: string, playerName: string): Promise<TextChannel> {
+  private async ensureChannel(userId: string): Promise<TextChannel> {
     const storedId = this.db.getRoleChannel(this.guild.id, userId);
     if (storedId) {
       const existing = await this.guild.channels.fetch(storedId).catch((error) => {
@@ -138,30 +151,31 @@ export class RoleChannelManager {
     }
 
     const category = await this.ensureCategory();
-    // Хвост ID различает однофамильцев: роль-ivan-6909 и роль-ivan-1234.
-    const friendlyName = `роль-${sanitizeChannelName(playerName)}-${userId.slice(-4)}`;
 
     const create = async (name: string): Promise<TextChannel> =>
       (await this.guild.channels.create({
         name,
         type: ChannelType.GuildText,
         parent: category?.id ?? null,
-        topic: `Приватный канал роли игрока ${playerName}. Виден только вам и боту. Maniac Game.`,
+        topic: ROLE_CHANNEL_TOPIC,
         permissionOverwrites: this.overwrites(userId),
-        reason: `Maniac Game: приватный канал роли для ${userId}`,
+        reason: AUDIT_CREATE,
       })) as TextChannel;
 
-    let channel: TextChannel;
-    try {
-      channel = await create(friendlyName);
-    } catch (error) {
-      // Имя могло не понравиться API — пробуем заведомо безопасное.
-      this.logger.warn(`Не удалось создать канал «${friendlyName}»: ${errorText(error)}. Пробую резервное имя.`);
+    let channel: TextChannel | null = null;
+    let lastError: unknown = null;
+    // Имя анонимное и случайное; если API его не принял — пробуем другое.
+    for (let attempt = 0; attempt < 3 && !channel; attempt += 1) {
+      const name = this.pickChannelName();
       try {
-        channel = await create(`role-${userId}`);
-      } catch (secondError) {
-        throw new Error(`не удалось создать приватный канал: ${errorText(secondError)}`);
+        channel = await create(name);
+      } catch (error) {
+        lastError = error;
+        this.logger.warn(`Не удалось создать канал роли: ${errorText(error)}. Пробую другое имя.`);
       }
+    }
+    if (!channel) {
+      throw new Error(`не удалось создать приватный канал: ${errorText(lastError)}`);
     }
 
     this.db.saveRoleChannel(this.guild.id, userId, channel.id);
@@ -170,8 +184,8 @@ export class RoleChannelManager {
   }
 
   /** Публикует роль в приватном канале игрока. Возвращает ID канала. */
-  async postRole(userId: string, playerName: string, message: MessageCreateOptions): Promise<string> {
-    const channel = await this.ensureChannel(userId, playerName);
+  async postRole(userId: string, message: MessageCreateOptions): Promise<string> {
+    const channel = await this.ensureChannel(userId);
     await channel.send(message);
     return channel.id;
   }
