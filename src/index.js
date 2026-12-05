@@ -1,0 +1,265 @@
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  PermissionsBitField,
+  ChannelType,
+} from 'discord.js';
+import { readConfig } from './config.js';
+import { commandData } from './commands.js';
+import { DEFAULT_ECHO_LABEL, formatEchoChunks, shouldEchoText } from './text.js';
+import { VoiceEchoSession } from './voice.js';
+
+let config;
+try {
+  config = readConfig();
+} catch (error) {
+  console.error(`Конфигурация не готова: ${error.message}`);
+  process.exitCode = 1;
+}
+
+if (!config) {
+  // Не создаём Discord-клиент с пустым токеном. Это также делает ошибку .env
+  // понятной при запуске через systemd/Docker.
+  process.exit(1);
+}
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildVoiceStates,
+  ],
+});
+
+let textEchoEnabled = config.textEchoEnabled;
+let voiceEchoEnabled = config.voiceEchoEnabled;
+let voiceConsentGiven = false;
+let voiceSession = null;
+
+function isController(interaction) {
+  return Boolean(
+    interaction.user.id === config.controllerUserId ||
+      interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild),
+  );
+}
+
+function getTargetGuild() {
+  return client.guilds.cache.get(config.guildId);
+}
+
+function statusText() {
+  return [
+    `текст: ${textEchoEnabled ? 'включено' : 'выключено'}`,
+    `голос: ${voiceEchoEnabled ? 'разрешён' : 'выключен'}`,
+    `согласие источника: ${voiceConsentGiven ? 'дано' : 'нет'}`,
+    `подключение: ${voiceSession ? 'есть' : 'нет'}`,
+    `источник: <@${config.sourceUserId}>`,
+  ].join(' · ');
+}
+
+async function setBotNickname(guild) {
+  const me = guild.members.me;
+  if (!me?.manageable || me.nickname === config.botNickname) return;
+
+  try {
+    await me.setNickname(config.botNickname, 'Прозрачная подпись echo-бота');
+  } catch (error) {
+    console.warn(`Не удалось установить ник бота: ${error.message}`);
+  }
+}
+
+async function registerCommands() {
+  const guild = getTargetGuild();
+  if (!guild) throw new Error(`Бот не видит сервер ${config.guildId}`);
+  await guild.commands.set(commandData);
+  await setBotNickname(guild);
+}
+
+async function leaveVoice() {
+  if (!voiceSession) return false;
+  const session = voiceSession;
+  voiceSession = null;
+  await session.destroy();
+  return true;
+}
+
+async function joinVoice(interaction) {
+  if (!voiceEchoEnabled) {
+    await interaction.editReply('Сначала включите голосовой режим командой `/voice mode:on`. Он специально выключен по умолчанию.');
+    return;
+  }
+  if (!voiceConsentGiven) {
+    await interaction.editReply('Сначала сам Izumrudik должен выполнить `/voice-consent mode:on`. Без его согласия голосовой режим не подключается.');
+    return;
+  }
+
+  const guild = getTargetGuild();
+  const sourceState = guild?.voiceStates.cache.get(config.sourceUserId);
+  if (!guild || !sourceState?.channelId) {
+    await interaction.editReply('Izumrudik сейчас не находится в голосовом канале. Для безопасного режима бот подключается только к его текущему каналу.');
+    return;
+  }
+
+  const voiceChannel = guild.channels.cache.get(sourceState.channelId);
+  if (!voiceChannel || ![ChannelType.GuildVoice, ChannelType.GuildStageVoice].includes(voiceChannel.type)) {
+    await interaction.editReply('Не удалось определить голосовой канал источника.');
+    return;
+  }
+
+  await leaveVoice();
+  const session = new VoiceEchoSession({
+    guild,
+    voiceChannel,
+    sourceUserId: config.sourceUserId,
+    announceChannel: interaction.channel,
+    label: DEFAULT_ECHO_LABEL,
+    sttCommand: config.voiceSttCommand,
+    ttsCommand: config.voiceTtsCommand,
+    tempDir: config.tempDir,
+  });
+
+  try {
+    await session.start();
+    voiceSession = session;
+    await interaction.editReply(
+      `Подключился к **${voiceChannel.name}**. Я слушаю только <@${config.sourceUserId}>, публикую распознанный текст с пометкой «бот» и озвучиваю его нейтральным TTS-голосом.`,
+    );
+  } catch (error) {
+    await session.destroy();
+    await interaction.editReply(`Не удалось подключиться: ${error.message}`);
+  }
+}
+
+client.once(Events.ClientReady, async (readyClient) => {
+  try {
+    await registerCommands();
+    console.log(`Izumrudik Echo вошёл как ${readyClient.user.tag}. ${statusText()}`);
+    if (voiceEchoEnabled && (!config.voiceSttCommand || !config.voiceTtsCommand)) {
+      console.warn('Голосовой режим включён, но VOICE_STT_COMMAND/VOICE_TTS_COMMAND не настроены.');
+    }
+  } catch (error) {
+    console.error(`Не удалось подготовить сервер: ${error.message}`);
+    await readyClient.destroy();
+    process.exitCode = 1;
+  }
+});
+
+client.on(Events.MessageCreate, async (message) => {
+  if (
+    !shouldEchoText({
+      guildId: message.guildId,
+      expectedGuildId: config.guildId,
+      authorId: message.author.id,
+      expectedAuthorId: config.sourceUserId,
+      authorIsBot: message.author.bot,
+      content: message.content,
+      enabled: textEchoEnabled,
+    })
+  ) {
+    return;
+  }
+
+  try {
+    for (const content of formatEchoChunks(message.content, DEFAULT_ECHO_LABEL)) {
+      await message.channel.send({
+        content,
+        allowedMentions: { parse: [] },
+      });
+    }
+  } catch (error) {
+    console.error(`Не удалось повторить сообщение ${message.id}: ${error.message}`);
+  }
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.guildId !== config.guildId) return;
+
+  if (interaction.commandName === 'voice-consent') {
+    if (interaction.user.id !== config.sourceUserId) {
+      await interaction.reply({
+        content: 'Только пользователь, чью речь повторяют, может выдать или отозвать это согласие.',
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const mode = interaction.options.getString('mode', true);
+    if (mode === 'on') {
+      voiceConsentGiven = true;
+      await interaction.reply({ content: 'Согласие на голосовое эхо выдано. Теперь глава сервера может включить режим и выполнить `/join`.', ephemeral: true });
+    } else if (mode === 'off') {
+      voiceConsentGiven = false;
+      await leaveVoice();
+      await interaction.reply({ content: 'Согласие отозвано; голосовое эхо выключено и бот отключён.', ephemeral: true });
+    } else {
+      await interaction.reply({ content: `Согласие на голосовое эхо: ${voiceConsentGiven ? 'дано' : 'не дано'}.`, ephemeral: true });
+    }
+    return;
+  }
+
+  if (!isController(interaction)) {
+    await interaction.reply({
+      content: 'Эта команда доступна только главе сервера или участнику с правом Manage Server.',
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (interaction.commandName === 'status') {
+    await interaction.reply({ content: `**Izumrudik Echo · бот** — ${statusText()}`, ephemeral: true });
+    return;
+  }
+
+  if (interaction.commandName === 'echo') {
+    const mode = interaction.options.getString('mode', true);
+    if (mode === 'on') textEchoEnabled = true;
+    if (mode === 'off') textEchoEnabled = false;
+    await interaction.reply({ content: `Текстовое эхо: ${textEchoEnabled ? 'включено' : 'выключено'}.`, ephemeral: true });
+    return;
+  }
+
+  if (interaction.commandName === 'voice') {
+    const mode = interaction.options.getString('mode', true);
+    if (mode === 'on') {
+      voiceEchoEnabled = true;
+      await interaction.reply({
+        content: 'Голосовой режим разрешён. Izumrudik должен сам выполнить `/voice-consent mode:on`, затем можно использовать `/join`.',
+        ephemeral: true,
+      });
+    } else if (mode === 'off') {
+      voiceEchoEnabled = false;
+      await leaveVoice();
+      await interaction.reply({ content: 'Голосовое эхо выключено, бот отключён от голосового канала.', ephemeral: true });
+    } else {
+      await interaction.reply({ content: `Голосовое эхо: ${voiceEchoEnabled ? 'разрешено' : 'выключено'}. Подключение: ${voiceSession ? 'есть' : 'нет'}.`, ephemeral: true });
+    }
+    return;
+  }
+
+  if (interaction.commandName === 'join') {
+    await interaction.deferReply({ ephemeral: true });
+    await joinVoice(interaction);
+    return;
+  }
+
+  if (interaction.commandName === 'leave') {
+    const left = await leaveVoice();
+    await interaction.reply({ content: left ? 'Бот отключён от голосового канала.' : 'Бот не был подключён к голосовому каналу.', ephemeral: true });
+  }
+});
+
+async function shutdown(signal) {
+  console.log(`Получен ${signal}, завершаю работу...`);
+  await leaveVoice();
+  client.destroy();
+}
+
+process.once('SIGINT', () => void shutdown('SIGINT'));
+process.once('SIGTERM', () => void shutdown('SIGTERM'));
+
+client.login(config.token).catch((error) => {
+  console.error(`Не удалось войти в Discord: ${error.message}`);
+  process.exitCode = 1;
+});
