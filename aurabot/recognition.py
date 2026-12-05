@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import discord
 from discord.ext import voice_recv
 
 from aurabot.phrase_detection import detect_phrases
@@ -102,6 +103,14 @@ def _make_decimator_coefficients(taps: int = 15, cutoff_cycles: float = 0.145) -
     return tuple(value / total for value in values)
 
 
+def _safe_opus_decode(decoder: Any, packet: bytes) -> bytes | None:
+    """Decode one received frame; a malformed Opus packet is recoverable loss."""
+    try:
+        return decoder.decode(packet, fec=False)
+    except discord.opus.OpusError:
+        return None
+
+
 class _MonoDecimator:
     """Streaming stereo-48-kHz to mono-16-kHz FIR resampler."""
 
@@ -128,13 +137,19 @@ class _MonoDecimator:
 
 @dataclass(slots=True)
 class _UserState:
+    opus_decoder: discord.opus.Decoder
     resampler: _MonoDecimator
     recognizers: tuple[tuple[str, Any], ...]
     last_seen: float
 
 
 class VoskSpeechSink(voice_recv.AudioSink):
-    """Non-blocking voice sink: packet callback only queues PCM for a worker."""
+    """Non-blocking voice sink with guarded Opus decode in its worker thread.
+
+    The receive extension's built-in decoder terminates its packet-router thread
+    on one malformed Opus frame. Keeping Opus packets encoded until they reach
+    this sink lets Aura drop corrupt frames locally without losing the listener.
+    """
 
     def __init__(
         self,
@@ -160,7 +175,7 @@ class VoskSpeechSink(voice_recv.AudioSink):
         self._worker.start()
 
     def wants_opus(self) -> bool:
-        return False
+        return True
 
     def write(self, user: Any, data: Any) -> None:
         if self._stop.is_set() or user is None:
@@ -168,11 +183,11 @@ class VoskSpeechSink(voice_recv.AudioSink):
         user_id = getattr(user, "id", None)
         if user_id is None or user_id == self._bot_user_id or getattr(user, "bot", False):
             return
-        pcm = getattr(data, "pcm", b"")
-        if not pcm:
+        opus_packet = getattr(data, "opus", None)
+        if opus_packet is None:
             return
         try:
-            self._queue.put_nowait((int(user_id), bytes(pcm)))
+            self._queue.put_nowait((int(user_id), bytes(opus_packet)))
         except queue.Full:
             self._dropped_packets += 1
             if self._dropped_packets % 100 == 1:
@@ -213,9 +228,9 @@ class VoskSpeechSink(voice_recv.AudioSink):
                 continue
             if item is None:
                 break
-            user_id, pcm = item
+            user_id, opus_packet = item
             try:
-                self._process_packet(user_id, pcm, KaldiRecognizer)
+                self._process_packet(user_id, opus_packet, KaldiRecognizer)
             except Exception:
                 logger.exception("Speech recognition failed for Discord user %s", user_id)
                 self._states.pop(user_id, None)
@@ -240,12 +255,18 @@ class VoskSpeechSink(voice_recv.AudioSink):
             recognizers.append(("EN", recognizer_type(self._models.english, _VOSK_RATE)))
         if self._models.russian is not None:
             recognizers.append(("RU", recognizer_type(self._models.russian, _VOSK_RATE)))
-        state = _UserState(_MonoDecimator(), tuple(recognizers), now)
+        state = _UserState(discord.opus.Decoder(), _MonoDecimator(), tuple(recognizers), now)
         self._states[user_id] = state
         return state
 
-    def _process_packet(self, user_id: int, pcm: bytes, recognizer_type: Any) -> None:
+    def _process_packet(self, user_id: int, opus_packet: bytes, recognizer_type: Any) -> None:
         state = self._get_state(user_id, recognizer_type)
+        pcm = _safe_opus_decode(state.opus_decoder, opus_packet)
+        if pcm is None:
+            # Invalid/missing Opus payloads are packet loss, not a fatal voice
+            # receive error. Discard this frame and keep decoding later packets.
+            logger.debug("Dropping corrupted Opus packet from user %s", user_id)
+            return
         mono_pcm = state.resampler.convert(pcm)
         if not mono_pcm:
             return
