@@ -7,7 +7,7 @@
  * 3. Если в assets/sounds/ лежат реальные файлы — декодирует и их.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
@@ -31,6 +31,31 @@ function runFfmpeg(args) {
       else reject(new Error(`ffmpeg exit ${code}: ${stderr.trim().slice(0, 300)}`));
     });
   });
+}
+
+/** Нормализует имя: убирает расширения, регистр, пробелы, дефисы и подчёркивания. */
+function normalizeName(fileName) {
+  return fileName
+    .replace(/(\.[a-z0-9]+)+$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Ищет похожие файлы для недостающего звука.
+ * Частая ошибка Windows: скрытые расширения → «game_start.mp3.mp3».
+ */
+function findSimilar(sound, expectedExt) {
+  if (!existsSync(soundsDir)) return [];
+  const target = normalizeName(sound);
+  return readdirSync(soundsDir)
+    .filter((name) => normalizeName(name) === target && name !== `${sound}${expectedExt}`)
+    .map((name) => {
+      const doubleExt = /\.mp3\.mp3$/i.test(name);
+      return doubleExt
+        ? `«${name}» — двойное расширение (Windows скрывает расширения). Переименуйте в ${sound}${expectedExt}`
+        : `«${name}» — переименуйте в ${sound}${expectedExt}`;
+    });
 }
 
 async function main() {
@@ -67,6 +92,9 @@ async function main() {
       const file = extensions.map((ext) => join(soundsDir, `${sound}${ext}`)).find((p) => existsSync(p));
       if (!file) {
         console.log(`⚠️  ${sound}: файл не найден в assets/sounds/ (бот сообщит об этом админам, игра не сломается)`);
+        for (const hint of findSimilar(sound, '.mp3')) {
+          console.log(`    ↳ Похожий файл: ${hint}`);
+        }
         continue;
       }
       const decoded = await runFfmpeg([
