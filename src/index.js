@@ -306,6 +306,9 @@ process.on('uncaughtException', (error) => {
   console.error('[process] необработанное исключение:', error);
   process.exitCode = 1;
 });
+process.on('exit', (code) => {
+  console.error(`[process] завершение с кодом ${code}`);
+});
 
 client.login(config.token).catch((error) => {
   console.error(`Не удалось войти в Discord: ${error.message}`);
