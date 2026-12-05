@@ -9,6 +9,7 @@ export const DEFAULTS = Object.freeze({
   botNickname: 'Izumrudik Echo · бот',
   textEchoEnabled: true,
   voiceEchoEnabled: false,
+  voiceMode: 'relay',
 });
 
 const SNOWFLAKE_PATTERN = /^\d{16,20}$/;
@@ -34,6 +35,12 @@ function readBoolean(env, key, fallback) {
   if (['0', 'false', 'no', 'off'].includes(value)) return false;
 
   throw new Error(`${key} должен быть true/false, получено: ${raw}`);
+}
+
+function readVoiceMode(env) {
+  const value = String(env.VOICE_MODE ?? DEFAULTS.voiceMode).trim().toLowerCase();
+  if (value === 'relay' || value === 'tts') return value;
+  throw new Error(`VOICE_MODE должен быть relay или tts, получено: ${value || '(пусто)'}`);
 }
 
 function readTransparentNickname(env) {
@@ -64,6 +71,7 @@ export function readConfig(env = process.env) {
     botNickname: readTransparentNickname(env),
     textEchoEnabled: readBoolean(env, 'TEXT_ECHO_ENABLED', DEFAULTS.textEchoEnabled),
     voiceEchoEnabled: readBoolean(env, 'VOICE_ECHO_ENABLED', DEFAULTS.voiceEchoEnabled),
+    voiceMode: readVoiceMode(env),
     voiceSttCommand: String(env.VOICE_STT_COMMAND ?? '').trim(),
     voiceTtsCommand: String(env.VOICE_TTS_COMMAND ?? '').trim(),
     tempDir: String(env.TEMP_DIR ?? path.join(os.tmpdir(), 'izumrudik-echo')).trim(),

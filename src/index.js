@@ -12,6 +12,7 @@ import { commandData } from './commands.js';
 import { DEFAULT_ECHO_LABEL, shouldEchoMessage } from './text.js';
 import { buildMirrorEditPayloads, buildMirrorPayloads, hasEchoableMessage } from './mirror.js';
 import { validateVoiceDependencies, VoiceEchoSession } from './voice.js';
+import { VoiceRelaySession } from './voice-relay.js';
 
 let config;
 try {
@@ -83,7 +84,7 @@ function getTargetGuild() {
 function statusText() {
   return [
     `текст: ${textEchoEnabled ? 'включено' : 'выключено'}`,
-    `голос: ${voiceEchoEnabled ? 'разрешён' : 'выключен'}`,
+    `голос: ${voiceEchoEnabled ? 'разрешён' : 'выключен'} (${config.voiceMode})`,
     `согласие источника: ${voiceConsentGiven ? 'дано' : 'нет'}`,
     `подключение: ${voiceSession ? 'есть' : 'нет'}`,
     `источник: <@${config.sourceUserId}>`,
@@ -126,12 +127,14 @@ async function joinVoice(interaction) {
     return;
   }
 
-  const missingVoiceDependencies = validateVoiceDependencies(config);
-  if (missingVoiceDependencies.length > 0) {
-    await interaction.editReply(
-      `Голосовой режим не запущен: не настроены ${missingVoiceDependencies.join(', ')}. Заполните VOICE_STT_COMMAND и VOICE_TTS_COMMAND в .env, установите ffmpeg и перезапустите бота.`,
-    );
-    return;
+  if (config.voiceMode === 'tts') {
+    const missingVoiceDependencies = validateVoiceDependencies(config);
+    if (missingVoiceDependencies.length > 0) {
+      await interaction.editReply(
+        `Голосовой режим не запущен: не настроены ${missingVoiceDependencies.join(', ')}. Заполните VOICE_STT_COMMAND и VOICE_TTS_COMMAND в .env, установите ffmpeg и перезапустите бота.`,
+      );
+      return;
+    }
   }
 
   const guild = getTargetGuild();
@@ -148,23 +151,45 @@ async function joinVoice(interaction) {
   }
 
   await leaveVoice();
-  const session = new VoiceEchoSession({
-    guild,
-    voiceChannel,
-    sourceUserId: config.sourceUserId,
-    announceChannel: interaction.channel,
-    label: DEFAULT_ECHO_LABEL,
-    sttCommand: config.voiceSttCommand,
-    ttsCommand: config.voiceTtsCommand,
-    tempDir: config.tempDir,
-  });
+  const session =
+    config.voiceMode === 'relay'
+      ? new VoiceRelaySession({
+          guild,
+          voiceChannel,
+          sourceUserId: config.sourceUserId,
+        })
+      : new VoiceEchoSession({
+          guild,
+          voiceChannel,
+          sourceUserId: config.sourceUserId,
+          announceChannel: interaction.channel,
+          label: DEFAULT_ECHO_LABEL,
+          sttCommand: config.voiceSttCommand,
+          ttsCommand: config.voiceTtsCommand,
+          tempDir: config.tempDir,
+        });
 
   try {
     await session.start();
     voiceSession = session;
-    await interaction.editReply(
-      `Подключился к **${voiceChannel.name}**. Я слушаю только <@${config.sourceUserId}>, публикую распознанный текст с пометкой «бот» и озвучиваю его нейтральным TTS-голосом.`,
-    );
+    const description =
+      config.voiceMode === 'relay'
+        ? 'включён прозрачный live relay исходного аудио без STT/TTS'
+        : 'публикую распознанный текст с пометкой «бот» и озвучиваю его нейтральным TTS-голосом';
+    await interaction.editReply(`Подключился к **${voiceChannel.name}**: ${description}.`);
+    if (interaction.channel?.send) {
+      try {
+        await interaction.channel.send({
+          content:
+            config.voiceMode === 'relay'
+              ? '🔊 **Izumrudik Echo · бот:** включён прозрачный live relay. Передаётся только аудио пользователя с его согласием; это не настоящий аккаунт Izumrudik.'
+              : '🔊 **Izumrudik Echo · бот:** включён голосовой режим с синтетическим TTS.',
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        console.warn(`[voice] не удалось опубликовать объявление: ${error.message}`);
+      }
+    }
   } catch (error) {
     await session.destroy();
     await interaction.editReply(`Не удалось подключиться: ${error.message}`);
@@ -175,8 +200,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   try {
     await registerCommands();
     console.log(`Izumrudik Echo вошёл как ${readyClient.user.tag}. ${statusText()}`);
-    if (voiceEchoEnabled && (!config.voiceSttCommand || !config.voiceTtsCommand)) {
-      console.warn('Голосовой режим включён, но VOICE_STT_COMMAND/VOICE_TTS_COMMAND не настроены.');
+    if (voiceEchoEnabled && config.voiceMode === 'tts' && (!config.voiceSttCommand || !config.voiceTtsCommand)) {
+      console.warn('TTS-режим включён, но VOICE_STT_COMMAND/VOICE_TTS_COMMAND не настроены.');
     }
   } catch (error) {
     console.error(`Не удалось подготовить сервер: ${error.message}`);
