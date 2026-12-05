@@ -48,6 +48,9 @@ export class VoiceRelaySession {
     this.connection.on('error', (error) => {
       this.logger.error('[voice-relay] connection error:', error);
     });
+    this.connection.on('stateChange', (oldState, newState) => {
+      this.logger.log(`[voice-relay] connection state: ${oldState.status} -> ${newState.status}`);
+    });
 
     try {
       await entersState(this.connection, VoiceConnectionStatus.Ready, 15_000);
@@ -60,6 +63,9 @@ export class VoiceRelaySession {
     this.player = createAudioPlayer();
     this.player.on('error', (error) => {
       this.logger.error('[voice-relay] audio player error:', error);
+    });
+    this.player.on('stateChange', (oldState, newState) => {
+      this.logger.log(`[voice-relay] player state: ${oldState.status} -> ${newState.status}`);
     });
     this.connection.subscribe(this.player);
     this.connection.receiver.speaking.on('start', this.onSpeakingStart);
@@ -75,11 +81,15 @@ export class VoiceRelaySession {
 
     this.relaying = true;
     try {
+      this.logger.log(`[voice-relay] подписываюсь на аудио ${this.sourceUserId}`);
       const sourceStream = this.connection.receiver.subscribe(this.sourceUserId, {
         end: {
           behavior: EndBehaviorType.AfterSilence,
           duration: 300,
         },
+      });
+      sourceStream.once('end', () => {
+        this.logger.log('[voice-relay] входящий аудиофрагмент завершён.');
       });
       const resource = createAudioResource(sourceStream, {
         inputType: StreamType.Opus,
