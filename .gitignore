@@ -1,0 +1,35 @@
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.venv/
+venv/
+
+# Downloaded speech models and runtime logs
+models/*
+!models/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Audio assets are supplied by the server owner; keep folders, not media in Git
+music/*
+!music/.gitkeep
+sound-67/*
+!sound-67/.gitkeep
+sound-makos/*
+!sound-makos/.gitkeep
+sound-makos2/*
+!sound-makos2/.gitkeep
+sound-secret/*
+!sound-secret/.gitkeep
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
