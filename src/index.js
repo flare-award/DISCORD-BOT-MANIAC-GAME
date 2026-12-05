@@ -2,6 +2,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   PermissionsBitField,
   ChannelType,
 } from 'discord.js';
@@ -33,10 +34,35 @@ const client = new Client({
   ],
 });
 
+// Discord.js обычно переподключается сам, но без этих обработчиков PowerShell
+// может показать только последнюю строку и скрыть причину остановки процесса.
+client.on(Events.Error, (error) => {
+  console.error('[discord] ошибка клиента:', error);
+});
+client.on(Events.Warn, (warning) => {
+  console.warn('[discord] предупреждение:', warning);
+});
+client.on(Events.ShardError, (error, shardId) => {
+  console.error(`[discord] ошибка shard ${shardId}:`, error);
+});
+client.on(Events.ShardDisconnect, (closeEvent, shardId) => {
+  console.error(`[discord] shard ${shardId} отключён:`, {
+    code: closeEvent?.code,
+    reason: closeEvent?.reason,
+  });
+});
+client.on(Events.ShardReconnecting, (shardId) => {
+  console.warn(`[discord] переподключение shard ${shardId}...`);
+});
+client.on(Events.Invalidated, () => {
+  console.error('[discord] сессия инвалидирована; проверьте токен и состояние приложения в Developer Portal.');
+});
+
 let textEchoEnabled = config.textEchoEnabled;
 let voiceEchoEnabled = config.voiceEchoEnabled;
 let voiceConsentGiven = false;
 let voiceSession = null;
+let contentIntentWarningShown = false;
 
 function isController(interaction) {
   return Boolean(
@@ -147,6 +173,21 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
+  const isTargetMessage =
+    message.guildId === config.guildId &&
+    message.author.id === config.sourceUserId &&
+    !message.author.bot;
+
+  if (isTargetMessage) {
+    console.log(`[message] получено сообщение источника (длина текста: ${message.content.length})`);
+    if (!message.content.trim() && !contentIntentWarningShown) {
+      contentIntentWarningShown = true;
+      console.error(
+        '[message] текст сообщения пуст. Включите Message Content Intent в Discord Developer Portal → Bot → Privileged Gateway Intents, затем перезапустите бота.',
+      );
+    }
+  }
+
   if (
     !shouldEchoText({
       guildId: message.guildId,
@@ -180,7 +221,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.user.id !== config.sourceUserId) {
       await interaction.reply({
         content: 'Только пользователь, чью речь повторяют, может выдать или отозвать это согласие.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -188,13 +229,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const mode = interaction.options.getString('mode', true);
     if (mode === 'on') {
       voiceConsentGiven = true;
-      await interaction.reply({ content: 'Согласие на голосовое эхо выдано. Теперь глава сервера может включить режим и выполнить `/join`.', ephemeral: true });
+      await interaction.reply({ content: 'Согласие на голосовое эхо выдано. Теперь глава сервера может включить режим и выполнить `/join`.', flags: MessageFlags.Ephemeral });
     } else if (mode === 'off') {
       voiceConsentGiven = false;
       await leaveVoice();
-      await interaction.reply({ content: 'Согласие отозвано; голосовое эхо выключено и бот отключён.', ephemeral: true });
+      await interaction.reply({ content: 'Согласие отозвано; голосовое эхо выключено и бот отключён.', flags: MessageFlags.Ephemeral });
     } else {
-      await interaction.reply({ content: `Согласие на голосовое эхо: ${voiceConsentGiven ? 'дано' : 'не дано'}.`, ephemeral: true });
+      await interaction.reply({ content: `Согласие на голосовое эхо: ${voiceConsentGiven ? 'дано' : 'не дано'}.`, flags: MessageFlags.Ephemeral });
     }
     return;
   }
@@ -202,13 +243,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!isController(interaction)) {
     await interaction.reply({
       content: 'Эта команда доступна только главе сервера или участнику с правом Manage Server.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
   if (interaction.commandName === 'status') {
-    await interaction.reply({ content: `**Izumrudik Echo · бот** — ${statusText()}`, ephemeral: true });
+    await interaction.reply({ content: `**Izumrudik Echo · бот** — ${statusText()}`, flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -216,7 +257,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const mode = interaction.options.getString('mode', true);
     if (mode === 'on') textEchoEnabled = true;
     if (mode === 'off') textEchoEnabled = false;
-    await interaction.reply({ content: `Текстовое эхо: ${textEchoEnabled ? 'включено' : 'выключено'}.`, ephemeral: true });
+    await interaction.reply({ content: `Текстовое эхо: ${textEchoEnabled ? 'включено' : 'выключено'}.`, flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -226,27 +267,27 @@ client.on(Events.InteractionCreate, async (interaction) => {
       voiceEchoEnabled = true;
       await interaction.reply({
         content: 'Голосовой режим разрешён. Izumrudik должен сам выполнить `/voice-consent mode:on`, затем можно использовать `/join`.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     } else if (mode === 'off') {
       voiceEchoEnabled = false;
       await leaveVoice();
-      await interaction.reply({ content: 'Голосовое эхо выключено, бот отключён от голосового канала.', ephemeral: true });
+      await interaction.reply({ content: 'Голосовое эхо выключено, бот отключён от голосового канала.', flags: MessageFlags.Ephemeral });
     } else {
-      await interaction.reply({ content: `Голосовое эхо: ${voiceEchoEnabled ? 'разрешено' : 'выключено'}. Подключение: ${voiceSession ? 'есть' : 'нет'}.`, ephemeral: true });
+      await interaction.reply({ content: `Голосовое эхо: ${voiceEchoEnabled ? 'разрешено' : 'выключено'}. Подключение: ${voiceSession ? 'есть' : 'нет'}.`, flags: MessageFlags.Ephemeral });
     }
     return;
   }
 
   if (interaction.commandName === 'join') {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await joinVoice(interaction);
     return;
   }
 
   if (interaction.commandName === 'leave') {
     const left = await leaveVoice();
-    await interaction.reply({ content: left ? 'Бот отключён от голосового канала.' : 'Бот не был подключён к голосовому каналу.', ephemeral: true });
+    await interaction.reply({ content: left ? 'Бот отключён от голосового канала.' : 'Бот не был подключён к голосовому каналу.', flags: MessageFlags.Ephemeral });
   }
 });
 
@@ -258,6 +299,13 @@ async function shutdown(signal) {
 
 process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] необработанное отклонение Promise:', reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('[process] необработанное исключение:', error);
+  process.exitCode = 1;
+});
 
 client.login(config.token).catch((error) => {
   console.error(`Не удалось войти в Discord: ${error.message}`);
