@@ -3,12 +3,14 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Partials,
   PermissionsBitField,
   ChannelType,
 } from 'discord.js';
 import { readConfig } from './config.js';
 import { commandData } from './commands.js';
-import { DEFAULT_ECHO_LABEL, formatEchoChunks, shouldEchoText } from './text.js';
+import { DEFAULT_ECHO_LABEL, shouldEchoMessage } from './text.js';
+import { buildMirrorEditPayloads, buildMirrorPayloads, hasEchoableMessage } from './mirror.js';
 import { VoiceEchoSession } from './voice.js';
 
 let config;
@@ -32,6 +34,7 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildVoiceStates,
   ],
+  partials: [Partials.Message, Partials.Channel],
 });
 
 // Discord.js обычно переподключается сам, но без этих обработчиков PowerShell
@@ -63,6 +66,8 @@ let voiceEchoEnabled = config.voiceEchoEnabled;
 let voiceConsentGiven = false;
 let voiceSession = null;
 let contentIntentWarningShown = false;
+const mirroredMessages = new Map();
+const mirrorUpdateLocks = new Map();
 
 function isController(interaction) {
   return Boolean(
@@ -172,30 +177,109 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 });
 
-client.on(Events.MessageCreate, async (message) => {
-  const isTargetMessage =
+function isSourceMessage(message) {
+  return Boolean(
     message.guildId === config.guildId &&
-    message.author.id === config.sourceUserId &&
-    !message.author.bot;
+      message.author?.id === config.sourceUserId &&
+      !message.author?.bot,
+  );
+}
 
-  if (isTargetMessage) {
-    console.log(`[message] получено сообщение источника (длина текста: ${message.content.length})`);
-    if (!message.content.trim() && !contentIntentWarningShown) {
-      contentIntentWarningShown = true;
-      console.error(
-        '[message] текст сообщения пуст. Включите Message Content Intent в Discord Developer Portal → Bot → Privileged Gateway Intents, затем перезапустите бота.',
-      );
-    }
+function logSourceMessage(message) {
+  const content = message.content ?? '';
+  const attachmentCount = message.attachments?.size ?? 0;
+  console.log(
+    `[message] сообщение источника (длина текста: ${content.length}, файлов: ${attachmentCount})`,
+  );
+
+  if (!content.trim() && attachmentCount === 0 && !contentIntentWarningShown) {
+    contentIntentWarningShown = true;
+    console.error(
+      '[message] текст сообщения пуст. Включите Message Content Intent в Discord Developer Portal → Bot → Privileged Gateway Intents, затем перезапустите бота.',
+    );
+  }
+}
+
+async function createMirror(message) {
+  const payloads = buildMirrorPayloads(message, DEFAULT_ECHO_LABEL);
+  const sentMessages = [];
+
+  for (const payload of payloads) {
+    sentMessages.push(await message.channel.send(payload));
   }
 
+  mirroredMessages.set(message.id, {
+    channelId: message.channelId,
+    messages: sentMessages,
+  });
+}
+
+async function deleteMirror(messageId) {
+  const mirror = mirroredMessages.get(messageId);
+  if (!mirror) return;
+
+  await Promise.all(mirror.messages.map((message) => message.delete().catch(() => {})));
+  mirroredMessages.delete(messageId);
+}
+
+async function updateMirror(message) {
+  const mirror = mirroredMessages.get(message.id);
+  if (!mirror) return;
+
+  if (!hasEchoableMessage(message)) {
+    await deleteMirror(message.id);
+    return;
+  }
+
+  const payloads = buildMirrorEditPayloads(message, DEFAULT_ECHO_LABEL);
+  const updatedMessages = [];
+
+  for (let index = 0; index < payloads.length; index += 1) {
+    const existingMessage = mirror.messages[index];
+    const updatedMessage = existingMessage
+      ? await existingMessage.edit(payloads[index])
+      : await message.channel.send(payloads[index]);
+    updatedMessages.push(updatedMessage);
+  }
+
+  for (const extraMessage of mirror.messages.slice(payloads.length)) {
+    await extraMessage.delete().catch(() => {});
+  }
+
+  mirroredMessages.set(message.id, {
+    channelId: message.channelId,
+    messages: updatedMessages,
+  });
+  console.log(`[message] зеркало обновлено для сообщения ${message.id}`);
+}
+
+function queueMirrorUpdate(message) {
+  const previous = mirrorUpdateLocks.get(message.id) ?? Promise.resolve();
+  const next = previous
+    .catch(() => {})
+    .then(() => updateMirror(message))
+    .catch((error) => {
+      console.error(`Не удалось обновить зеркало ${message.id}: ${error.message}`);
+    })
+    .finally(() => {
+      if (mirrorUpdateLocks.get(message.id) === next) mirrorUpdateLocks.delete(message.id);
+    });
+  mirrorUpdateLocks.set(message.id, next);
+}
+
+client.on(Events.MessageCreate, async (message) => {
+  if (!isSourceMessage(message)) return;
+  logSourceMessage(message);
+
   if (
-    !shouldEchoText({
+    !shouldEchoMessage({
       guildId: message.guildId,
       expectedGuildId: config.guildId,
       authorId: message.author.id,
       expectedAuthorId: config.sourceUserId,
       authorIsBot: message.author.bot,
       content: message.content,
+      attachmentCount: message.attachments?.size ?? 0,
       enabled: textEchoEnabled,
     })
   ) {
@@ -203,15 +287,26 @@ client.on(Events.MessageCreate, async (message) => {
   }
 
   try {
-    for (const content of formatEchoChunks(message.content, DEFAULT_ECHO_LABEL)) {
-      await message.channel.send({
-        content,
-        allowedMentions: { parse: [] },
-      });
-    }
+    await createMirror(message);
   } catch (error) {
     console.error(`Не удалось повторить сообщение ${message.id}: ${error.message}`);
   }
+});
+
+client.on(Events.MessageUpdate, async (_oldMessage, updatedMessage) => {
+  let message = updatedMessage;
+  if (message.partial) {
+    try {
+      message = await message.fetch();
+    } catch (error) {
+      console.error(`[message] не удалось получить обновлённое сообщение: ${error.message}`);
+      return;
+    }
+  }
+
+  if (!isSourceMessage(message)) return;
+  logSourceMessage(message);
+  queueMirrorUpdate(message);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

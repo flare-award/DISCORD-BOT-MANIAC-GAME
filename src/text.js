@@ -1,13 +1,14 @@
 export const DISCORD_MESSAGE_LIMIT = 2000;
 export const DEFAULT_ECHO_LABEL = 'Izumrudik Echo · бот';
 
-export function shouldEchoText({
+export function shouldEchoMessage({
   guildId,
   expectedGuildId,
   authorId,
   expectedAuthorId,
   authorIsBot = false,
   content = '',
+  attachmentCount = 0,
   enabled = true,
 }) {
   return Boolean(
@@ -15,9 +16,12 @@ export function shouldEchoText({
       !authorIsBot &&
       guildId === expectedGuildId &&
       authorId === expectedAuthorId &&
-      typeof content === 'string' &&
-      content.trim(),
+      ((typeof content === 'string' && content.trim()) || attachmentCount > 0),
   );
+}
+
+export function shouldEchoText(options) {
+  return shouldEchoMessage({ ...options, attachmentCount: 0 });
 }
 
 export function splitText(content, maxLength = DISCORD_MESSAGE_LIMIT) {

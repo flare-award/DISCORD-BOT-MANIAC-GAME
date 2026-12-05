@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatEchoChunks, shouldEchoText, splitText } from '../src/text.js';
+import { formatEchoChunks, shouldEchoMessage, shouldEchoText, splitText } from '../src/text.js';
 
 test('эхо срабатывает только для указанного пользователя на указанном сервере', () => {
   const base = {
@@ -18,6 +18,8 @@ test('эхо срабатывает только для указанного п�
   assert.equal(shouldEchoText({ ...base, guildId: 'other' }), false);
   assert.equal(shouldEchoText({ ...base, content: '   ' }), false);
   assert.equal(shouldEchoText({ ...base, enabled: false }), false);
+  assert.equal(shouldEchoMessage({ ...base, content: '', attachmentCount: 1 }), true);
+  assert.equal(shouldEchoMessage({ ...base, content: '', attachmentCount: 0 }), false);
 });
 
 test('длинный текст разбивается на допустимые части', () => {
