@@ -105,6 +105,7 @@ export function preparingEmbed(data: PreparingAnnouncement): EmbedBuilder {
     .setDescription(
       'Готовьтесь к игре! После подготовки каждый получит роль в **своём приватном канале**.\n' +
         'Этот канал виден только вам и боту — никто другой вашу роль не узнает.\n' +
+        'Когда подготовка закончится, это сообщение будет удалено.\n' +
         DIVIDER,
     )
     .addFields(
@@ -128,6 +129,7 @@ export function roundActiveEmbed(data: RoundActiveAnnouncement): EmbedBuilder {
     .setDescription(
       'Роли назначены и выданы в **приватные каналы**. Основной таймер запущен!\n' +
         'Проверьте свой канал роли (или ЛС, если канал создать не удалось) — и в игру.\n' +
+        'После окончания раунда каналы ролей и это сообщение будут удалены.\n' +
         DIVIDER,
     )
     .addFields(
@@ -237,7 +239,7 @@ export function maniacRoleEmbed(info: RoleAssignmentInfo): EmbedBuilder {
       { name: '🖥️ Сервер', value: info.guildName, inline: true },
       { name: '\u200b', value: '🩸 **Удачной охоты.** Никому не раскрывайте свою роль.', inline: false },
     )
-    .setFooter({ text: 'Приватный канал: видно только вам и боту • Maniac Game' })
+    .setFooter({ text: 'Видно только вам и боту • канал удалится после раунда • Maniac Game' })
     .setTimestamp();
 }
 
@@ -262,7 +264,7 @@ export function sheriffRoleEmbed(info: RoleAssignmentInfo): EmbedBuilder {
       { name: '🖥️ Сервер', value: info.guildName, inline: true },
       { name: '\u200b', value: '🛡️ **Удачи в выполнении задачи.**', inline: false },
     )
-    .setFooter({ text: 'Приватный канал: видно только вам и боту • Maniac Game' })
+    .setFooter({ text: 'Видно только вам и боту • канал удалится после раунда • Maniac Game' })
     .setTimestamp();
 }
 

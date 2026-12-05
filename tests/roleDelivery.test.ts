@@ -98,15 +98,17 @@ describe('Выдача ролей в приватный канал (вместо
     expect(h.messaging.roundActives).toHaveLength(0);
   });
 
-  it('/restart_game удаляет приватные каналы ролей', async () => {
+  it('каналы ролей удаляются в конце раунда и ещё раз при /restart_game', async () => {
     const h = createHarness({ deterministic: true });
     await h.join();
     await h.startAndPrepare();
+    expect(h.messaging.cleanupCalls).toBe(0); // во время раунда канал живёт
+
     await h.manager.declareWin('maniac');
-    expect(h.messaging.cleanupCalls).toBe(0);
+    expect(h.messaging.cleanupCalls).toBe(1); // раунд закончился — канал удалён
 
     await h.manager.restartSession();
-    expect(h.messaging.cleanupCalls).toBe(1);
+    expect(h.messaging.cleanupCalls).toBe(2); // сброс дочистает следы
 
     // После сброса канал создаётся заново для новой сессии.
     await h.startAndPrepare();
@@ -114,24 +116,21 @@ describe('Выдача ролей в приватный канал (вместо
     expect(h.messaging.roleDeliveries[h.messaging.roleDeliveries.length - 1]!.via).toBe('private_channel');
   });
 
-  it('канал переиспользуется между раундами (ID стабилен для игрока)', async () => {
+  it('каждый раунд выдаёт роли заново: прошлые каналы уже удалены', async () => {
     const h = createHarness({ deterministic: true, participants: [participant('1'), participant('2'), participant('3')] });
     await h.join();
     await h.manager.setSheriffEnabled(true);
-    // Раунд 1: маньяк 1, шериф 2. Раунд 2: маньяк 2, шериф 1 — те же игроки, те же каналы.
+    // Раунд 1: маньяк 1, шериф 2. Раунд 2: маньяк 2, шериф 1.
     await h.startAndPrepare();
+    expect(h.messaging.roleDeliveries).toHaveLength(2);
     await h.manager.declareWin('maniac');
-    await h.startAndPrepare();
+    expect(h.messaging.cleanupCalls).toBe(1);
 
-    const byUser = new Map<string, Set<string>>();
-    for (const delivery of h.messaging.roleDeliveries) {
-      const ids = byUser.get(delivery.userId) ?? new Set<string>();
-      ids.add(`role-channel-${delivery.userId}`);
-      byUser.set(delivery.userId, ids);
-    }
-    for (const ids of byUser.values()) {
-      expect(ids.size).toBe(1); // один канал на игрока, а не новый каждый раунд
-    }
+    await h.startAndPrepare();
+    expect(h.messaging.roleDeliveries).toHaveLength(4); // роли выданы снова
+    expect(h.messaging.roleDeliveries.every((d) => d.via === 'private_channel')).toBe(true);
+    const status = await h.manager.getStatus();
+    expect(status?.state).toBe(GameState.ROUND_ACTIVE);
   });
 
   it('публичные объявления не раскрывают, кому выдана роль', async () => {

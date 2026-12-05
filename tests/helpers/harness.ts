@@ -88,6 +88,13 @@ export class FakeMessaging implements MessagingPort {
   failChannelFor = new Set<string>();
   cleanupCalls = 0;
   failAnnouncements = false;
+  /** «Живые» объявления этапов: подготовка и старт раунда. */
+  livePreparing: PreparingAnnouncement | null = null;
+  liveRoundActive: RoundActiveAnnouncement | null = null;
+  deletedPreparings = 0;
+  deletedRoundActives = 0;
+  /** Уборка бросает ошибку — игра не должна из-за этого ломаться. */
+  failCleanup = false;
 
   private maybeFail(): void {
     if (this.failAnnouncements) throw new Error('фейковая ошибка канала объявлений');
@@ -104,10 +111,12 @@ export class FakeMessaging implements MessagingPort {
   async announcePreparing(data: PreparingAnnouncement): Promise<void> {
     this.maybeFail();
     this.preparings.push(data);
+    this.livePreparing = data;
   }
   async announceRoundActive(data: RoundActiveAnnouncement): Promise<void> {
     this.maybeFail();
     this.roundActives.push(data);
+    this.liveRoundActive = data;
   }
   async announceResult(data: ResultAnnouncement): Promise<void> {
     this.maybeFail();
@@ -139,7 +148,30 @@ export class FakeMessaging implements MessagingPort {
   }
 
   async cleanupRoleChannels(): Promise<void> {
+    if (this.failCleanup) throw new Error('фейковая ошибка уборки каналов');
     this.cleanupCalls += 1;
+  }
+
+  async deletePreparingAnnouncement(): Promise<void> {
+    if (this.failCleanup) throw new Error('фейковая ошибка удаления сообщения');
+    if (this.livePreparing) {
+      this.livePreparing = null;
+      this.deletedPreparings += 1;
+    }
+  }
+
+  async deleteRoundStartAnnouncement(): Promise<void> {
+    if (this.failCleanup) throw new Error('фейковая ошибка удаления сообщения');
+    if (this.liveRoundActive) {
+      this.liveRoundActive = null;
+      this.deletedRoundActives += 1;
+    }
+  }
+
+  async cleanupRoundArtifacts(): Promise<void> {
+    await this.deletePreparingAnnouncement();
+    await this.deleteRoundStartAnnouncement();
+    await this.cleanupRoleChannels();
   }
 }
 

@@ -54,6 +54,12 @@ export interface MessagingPort {
   deliverRole(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<RoleDeliveryResult>;
   /** Сообщает об отмене раунда тем, кто уже успел получить роль (канал или ЛС). */
   deliverRoundCancellation(userId: string, playerName: string, info: RoleAssignmentInfo): Promise<void>;
-  /** Удаляет приватные каналы ролей (при /restart_game). */
+  /** Удаляет приватные каналы ролей и их категорию. */
   cleanupRoleChannels(): Promise<void>;
+  /** Удаляет объявление подготовки — этап подготовки закончился. */
+  deletePreparingAnnouncement(): Promise<void>;
+  /** Удаляет объявление «РАУНД №N НАЧАЛСЯ» — раунд закончился. */
+  deleteRoundStartAnnouncement(): Promise<void>;
+  /** Полная уборка: объявления подготовки и старта + приватные каналы ролей с категорией. */
+  cleanupRoundArtifacts(): Promise<void>;
 }

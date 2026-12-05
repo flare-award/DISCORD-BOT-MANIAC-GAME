@@ -10,9 +10,17 @@ export interface CreatedChannel {
   type: number;
   overwrites: Array<{ id: string; allow?: bigint[]; deny?: bigint[] }>;
   parent: string | null;
-  sent: Array<{ content?: string; embeds?: unknown[] }>;
+  sent: FakeMessage[];
   deleted: boolean;
   securedCalls: number;
+}
+
+export interface FakeMessage {
+  id: string;
+  channelId: string;
+  content?: string;
+  embeds?: unknown[];
+  deleted: boolean;
 }
 
 export interface FakeGuild {
@@ -28,6 +36,12 @@ export interface FakeGuild {
   failSecure: (id: string) => void;
   /** Запретить отправку сообщений в канал. */
   failSend: (id: string) => void;
+  /** Запретить удаление конкретного сообщения (Missing Permissions). */
+  failDeleteMessage: (messageId: string) => void;
+  /** Добавить обычный канал объявлений и сделать его целью по умолчанию. */
+  addAnnouncementChannel: (id?: string) => string;
+  /** Все сообщения канала, включая удалённые (с флагом deleted). */
+  messagesOf: (channelId: string) => FakeMessage[];
 }
 
 /** Минимальный фейк Guild с каналами, правами и отправкой сообщений. */
@@ -36,8 +50,10 @@ export function fakeGuild(): FakeGuild {
   const rejected = new Set<string>();
   const secureFails = new Set<string>();
   const sendFails = new Set<string>();
+  const deleteFails = new Set<string>();
   let counter = 0;
   let createCalls = 0;
+  let messageCounter = 0;
 
   const view = (found: CreatedChannel) => ({
     id: found.id,
@@ -51,10 +67,37 @@ export function fakeGuild(): FakeGuild {
         return view(found);
       },
     },
+    isTextBased: () => true,
+    isSendable: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    messages: {
+      fetch: async (messageId: string) => {
+        const message = found.sent.find((m) => m.id === messageId && !m.deleted);
+        if (!message) throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+        return {
+          id: message.id,
+          delete: async () => {
+            if (deleteFails.has(message.id)) {
+              throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+            }
+            message.deleted = true;
+            return { id: message.id };
+          },
+        };
+      },
+    },
     send: async (message: { content?: string; embeds?: unknown[] }) => {
       if (sendFails.has(found.id)) throw new Error('Missing Access');
-      found.sent.push(message);
-      return { id: 'msg' };
+      messageCounter += 1;
+      const stored: FakeMessage = {
+        id: `msg-${messageCounter}`,
+        channelId: found.id,
+        content: message.content,
+        embeds: message.embeds,
+        deleted: false,
+      };
+      found.sent.push(stored);
+      return { id: stored.id, channelId: found.id };
     },
     delete: async () => {
       found.deleted = true;
@@ -66,7 +109,16 @@ export function fakeGuild(): FakeGuild {
   const guild = {
     id: FAKE_GUILD_ID,
     roles: { everyone: { id: FAKE_EVERYONE_ID } },
+    members: { me: { id: FAKE_BOT_ID } },
+    systemChannel: null,
     channels: {
+      // discord.js отдаёт кэш каналов — адаптеры читают имена каналов отсюда.
+      cache: {
+        get: (id: string) => {
+          const found = channels.get(id);
+          return found ? { id: found.id, name: found.name } : undefined;
+        },
+      },
       fetch: async (id: string) => {
         const found = channels.get(id);
         if (!found) throw Object.assign(new Error('Unknown Channel'), { code: 10003 });
@@ -109,6 +161,21 @@ export function fakeGuild(): FakeGuild {
     removeChannel: (id: string) => channels.delete(id),
     failSecure: (id: string) => secureFails.add(id),
     failSend: (id: string) => sendFails.add(id),
+    failDeleteMessage: (messageId: string) => deleteFails.add(messageId),
+    addAnnouncementChannel: (id = 'announce') => {
+      channels.set(id, {
+        id,
+        name: 'maniac-game',
+        type: 0,
+        overwrites: [],
+        parent: null,
+        sent: [],
+        deleted: false,
+        securedCalls: 0,
+      });
+      return id;
+    },
+    messagesOf: (channelId: string) => channels.get(channelId)?.sent ?? [],
   };
 }
 

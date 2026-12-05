@@ -63,6 +63,7 @@ export class GameHub {
       () => manager.getAnnouncementTarget(),
       () => manager.voiceChannelId,
       roleChannels,
+      this.db,
     );
 
     manager = new GameManager({

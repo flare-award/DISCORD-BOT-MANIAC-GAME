@@ -377,6 +377,11 @@ export class GameManager {
     if (s.state !== GameState.PREPARING || !s.prep) return; // устаревшее срабатывание
     const prep = s.prep;
 
+    // Подготовка закончилась — её объявление больше не нужно в канале.
+    await this.safeSend('удаление объявления подготовки', () =>
+      this.deps.messaging.deletePreparingAnnouncement(),
+    );
+
     let humans: Participant[];
     try {
       humans = await this.deps.voice.humansInChannel();
@@ -549,6 +554,20 @@ export class GameManager {
     this.persist();
     this.logger.warn(`Подготовка отменена: ${reason}`);
     await this.notify('error', '⛔ Раунд не начался', reason);
+    // Убираем следы несостоявшегося раунда: объявление подготовки и каналы ролей.
+    await this.cleanupRoundArtifacts('отмена подготовки');
+  }
+
+  /**
+   * Уборка следов этапа: объявления подготовки/старта и приватные каналы ролей.
+   * Ошибки уборки никогда не ломают игру — только пишутся в лог.
+   */
+  private async cleanupRoundArtifacts(label: string): Promise<void> {
+    try {
+      await this.deps.messaging.cleanupRoundArtifacts();
+    } catch (error) {
+      this.logger.error(`Не удалось выполнить уборку после этапа (${label})`, error);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -628,6 +647,10 @@ export class GameManager {
     // 6. Звук победы (ошибка не ломает состояние).
     await this.playSound(outcome === 'maniac' ? 'maniac_win' : 'survivors_win');
 
+    // 7. Раунд закончился — убираем объявление старта, приватные каналы ролей и категорию.
+    //    Объявление результата остаётся в канале как история игры.
+    await this.cleanupRoundArtifacts(`раунд №${active.roundNumber} завершён`);
+
     this.logger.info(
       `Раунд №${active.roundNumber} завершён: ${outcome === 'maniac' ? 'победа маньяка' : 'победа выживших'} ` +
         `(${reason}), длительность ${formatDuration(durationMs)}`,
@@ -677,12 +700,8 @@ export class GameManager {
       this.state = resetSessionState(s, this.deps.voice.isConnected());
       this.persist();
 
-      // 5. Удаляем приватные каналы ролей прошлой сессии.
-      try {
-        await this.deps.messaging.cleanupRoleChannels();
-      } catch (error) {
-        this.logger.error('Не удалось удалить приватные каналы ролей при сбросе', error);
-      }
+      // 5. Убираем объявления этапов и приватные каналы ролей прошлой сессии.
+      await this.cleanupRoundArtifacts('полный сброс сессии');
 
       await this.safeSend('объявление сброса', () => this.deps.messaging.announceSessionReset());
 
@@ -912,9 +931,6 @@ export class GameManager {
   recover(): Promise<void> {
     return this.enqueue(async () => {
       const s = this.state;
-      if (s.state === GameState.IDLE) return;
-
-      this.logger.info(`Восстановление игрового состояния: ${s.state}, раунд №${s.roundNumber}`);
 
       // Санитизация повреждённых снимков.
       if (s.state === GameState.PREPARING && !s.prep) {
@@ -925,6 +941,13 @@ export class GameManager {
         s.state = GameState.ROUND_FINISHED;
         this.persist();
       }
+
+      // Если бот упал до уборки — дочистим следы завершённых этапов.
+      await this.cleanupStaleArtifacts();
+
+      if (s.state === GameState.IDLE) return;
+
+      this.logger.info(`Восстановление игрового состояния: ${s.state}, раунд №${s.roundNumber}`);
 
       if (s.voiceChannelId) {
         try {
@@ -982,6 +1005,25 @@ export class GameManager {
       }
       if (s.rosterPublished) this.scheduleRosterCheck();
     });
+  }
+
+  /**
+   * Уборка «осиротевших» следов после перезапуска: объявление подготовки нужно
+   * только в PREPARING, объявление старта и каналы ролей — только в ROUND_ACTIVE.
+   */
+  private async cleanupStaleArtifacts(): Promise<void> {
+    const s = this.state;
+    try {
+      if (s.state !== GameState.PREPARING) {
+        await this.deps.messaging.deletePreparingAnnouncement();
+      }
+      if (s.state !== GameState.ROUND_ACTIVE) {
+        await this.deps.messaging.deleteRoundStartAnnouncement();
+        await this.deps.messaging.cleanupRoleChannels();
+      }
+    } catch (error) {
+      this.logger.error('Не удалось дочистить объявления/каналы прошлых этапов', error);
+    }
   }
 
   /** Остановка при выключении бота: таймеры отменяются, состояние уже персистентно. */

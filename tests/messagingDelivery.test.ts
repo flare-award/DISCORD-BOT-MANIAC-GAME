@@ -20,17 +20,36 @@ function setup() {
   const db = new GameDatabase(':memory:');
   const fg = fakeGuild();
   const fc = fakeClient();
+  const announceId = fg.addAnnouncementChannel();
   const roleChannels = new RoleChannelManager(fg.guild, fc.client, db, silent);
   const messaging = new DiscordMessaging(
     fg.guild,
     fc.client,
     silent,
-    () => null,
+    () => announceId,
     () => null,
     roleChannels,
+    db,
   );
-  return { db, fg, fc, messaging, roleChannels };
+  return { db, fg, fc, messaging, roleChannels, announceId };
 }
+
+const preparingData = {
+  roundNumber: 1,
+  durationMinutes: 12,
+  preparationSeconds: 60,
+  sheriffEnabled: false,
+  participantsCount: 4,
+  deadline: Date.now() + 60_000,
+};
+
+const roundActiveData = {
+  roundNumber: 1,
+  durationMinutes: 12,
+  deadline: Date.now() + 12 * 60_000,
+  sheriffAssigned: false,
+  participantsCount: 4,
+};
 
 describe('DiscordMessaging.deliverRole: канал → резервное ЛС', () => {
   it('основной путь — приватный канал, ЛС не отправляется', async () => {
@@ -57,7 +76,7 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
   });
 
   it('нет прав на создание канала — роль уходит в ЛС', async () => {
-    const { fg, fc, messaging, db } = setup();
+    const { fg, fc, messaging, db, announceId } = setup();
     fg.rejectName('роль-ivan-2222');
     fg.rejectName('role-u12222');
 
@@ -66,7 +85,10 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
     expect(result.ok).toBe(true);
     expect(result.via).toBe('dm');
     expect(fc.dmFor('u12222')).toHaveLength(1);
-    expect(fg.createdChannels.filter((c) => c.type === ChannelType.GuildText)).toHaveLength(0);
+    // Ни одного канала роли не создано (пустая категория убирается уборкой этапа).
+    expect(
+      fg.createdChannels.filter((c) => c.id !== announceId && c.type === ChannelType.GuildText),
+    ).toHaveLength(0);
     expect(db.getRoleChannel(FAKE_GUILD_ID, 'u12222')).toBeNull();
     db.close();
   });
@@ -126,14 +148,138 @@ describe('DiscordMessaging.deliverRole: канал → резервное ЛС',
   });
 
   it('cleanupRoleChannels удаляет каналы игрока', async () => {
-    const { fg, messaging, db } = setup();
+    const { fg, messaging, db, announceId } = setup();
     await messaging.deliverRole('u1', 'Ivan', maniacInfo);
-    expect(fg.createdChannels.filter((c) => c.type === ChannelType.GuildText)).toHaveLength(1);
+    expect(fg.createdChannels.filter((c) => c.id !== announceId)).toHaveLength(2); // канал + категория
 
     await messaging.cleanupRoleChannels();
 
-    expect(fg.createdChannels).toHaveLength(0);
+    expect(fg.createdChannels.map((c) => c.id)).toEqual([announceId]);
     expect(db.listRoleChannels(FAKE_GUILD_ID)).toHaveLength(0);
+    db.close();
+  });
+});
+
+describe('DiscordMessaging: удаление объявлений этапов', () => {
+  it('объявление подготовки удаляется из канала, когда этап закончился', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announcePreparing(preparingData);
+
+    const messages = fg.messagesOf(announceId);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.deleted).toBe(false);
+    expect(db.getRoundMessage(FAKE_GUILD_ID, 'preparing')?.messageId).toBe(messages[0]!.id);
+
+    await messaging.deletePreparingAnnouncement();
+
+    expect(fg.messagesOf(announceId)[0]!.deleted).toBe(true);
+    expect(db.getRoundMessage(FAKE_GUILD_ID, 'preparing')).toBeNull();
+    db.close();
+  });
+
+  it('объявление старта раунда удаляется после раунда, результат остаётся', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announceRoundActive(roundActiveData);
+    await messaging.announceResult({
+      outcome: 'maniac',
+      reason: 'admin',
+      maniacId: 'u1',
+      maniacName: 'Ivan',
+      sheriffId: null,
+      sheriffName: null,
+      roundNumber: 1,
+      durationMs: 5 * 60_000,
+      endedAt: Date.now(),
+    });
+
+    await messaging.deleteRoundStartAnnouncement();
+
+    const messages = fg.messagesOf(announceId);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]!.deleted).toBe(true); // старт раунда удалён
+    expect(messages[1]!.deleted).toBe(false); // результат остался
+    db.close();
+  });
+
+  it('повторное удаление безопасно (сообщение уже удалено вручную)', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announcePreparing(preparingData);
+    await messaging.deletePreparingAnnouncement();
+    await messaging.deletePreparingAnnouncement();
+    expect(fg.messagesOf(announceId)[0]!.deleted).toBe(true);
+    db.close();
+  });
+
+  it('нет прав на удаление — ошибка не всплывает, запись в БД снята', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announcePreparing(preparingData);
+    const messageId = fg.messagesOf(announceId)[0]!.id;
+    fg.failDeleteMessage(messageId);
+
+    await expect(messaging.deletePreparingAnnouncement()).resolves.toBeUndefined();
+    expect(db.getRoundMessage(FAKE_GUILD_ID, 'preparing')).toBeNull();
+    db.close();
+  });
+
+  it('новая подготовка заменяет прошлое объявление, а не оставляет два', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announcePreparing(preparingData);
+    await messaging.announcePreparing({ ...preparingData, roundNumber: 2 });
+
+    const messages = fg.messagesOf(announceId);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]!.deleted).toBe(true);
+    expect(messages[1]!.deleted).toBe(false);
+    expect(db.getRoundMessage(FAKE_GUILD_ID, 'preparing')?.messageId).toBe(messages[1]!.id);
+    db.close();
+  });
+
+  it('cleanupRoundArtifacts убирает объявления и каналы ролей с категорией', async () => {
+    const { fg, messaging, announceId, db } = setup();
+    await messaging.announcePreparing(preparingData);
+    await messaging.announceRoundActive(roundActiveData);
+    await messaging.deliverRole('u1', 'Ivan', maniacInfo);
+    expect(fg.createdChannels.length).toBeGreaterThan(0);
+
+    await messaging.cleanupRoundArtifacts();
+
+    expect(fg.messagesOf(announceId).every((m) => m.deleted)).toBe(true);
+    // Каналы ролей и категория удалены; остался только канал объявлений.
+    expect(fg.createdChannels.map((c) => c.id)).toEqual([announceId]);
+    expect(db.listRoleChannels(FAKE_GUILD_ID)).toHaveLength(0);
+    expect(db.getRoleCategoryId(FAKE_GUILD_ID)).toBeNull();
+    db.close();
+  });
+
+  it('после уборки следующий раунд создаёт канал роли заново', async () => {
+    const { messaging, db } = setup();
+    const first = await messaging.deliverRole('u1', 'Ivan', maniacInfo);
+    await messaging.cleanupRoundArtifacts();
+    const second = await messaging.deliverRole('u1', 'Ivan', { ...maniacInfo, roundNumber: 2 });
+
+    expect(second.ok).toBe(true);
+    expect(second.via).toBe('private_channel');
+    expect(second.channelId).not.toBe(first.channelId);
+    db.close();
+  });
+});
+
+describe('Уборка при полностью неудачной выдаче роли', () => {
+  it('пустая категория не остаётся на сервере, если роль ушла в ЛС', async () => {
+    const { fg, fc, messaging, announceId, db } = setup();
+    fg.rejectName('роль-ivan-2222');
+    fg.rejectName('role-u12222');
+    fc.closeDm('u12222');
+
+    const result = await messaging.deliverRole('u12222', 'Ivan', maniacInfo);
+    expect(result.ok).toBe(false);
+    // Категория могла создаться до попытки создать канал.
+    expect(fg.createdChannels.some((c) => c.type === ChannelType.GuildCategory)).toBe(true);
+
+    await messaging.cleanupRoundArtifacts();
+
+    expect(fg.createdChannels.map((c) => c.id)).toEqual([announceId]);
+    expect(db.getRoleCategoryId(FAKE_GUILD_ID)).toBeNull();
     db.close();
   });
 });

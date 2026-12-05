@@ -1,4 +1,5 @@
-import { PermissionFlagsBits, type Client, type Guild, type SendableChannels } from 'discord.js';
+import { PermissionFlagsBits, type Client, type Guild, type Message, type SendableChannels } from 'discord.js';
+import type { GameDatabase, RoundMessageKind } from '../db/database.js';
 import type { Logger } from '../logger.js';
 import type { MessagingPort } from '../game/ports.js';
 import type {
@@ -36,6 +37,7 @@ export class DiscordMessaging implements MessagingPort {
     private readonly getTarget: () => string | null,
     private readonly getVoiceChannelId: () => string | null,
     private readonly roleChannels: RoleChannelManager,
+    private readonly db: GameDatabase,
   ) {}
 
   private async resolveChannel(): Promise<SendableChannels> {
@@ -55,9 +57,43 @@ export class DiscordMessaging implements MessagingPort {
     return channel;
   }
 
-  private async send(embed: ReturnType<typeof noticeEmbed>): Promise<void> {
+  private async send(embed: ReturnType<typeof noticeEmbed>): Promise<Message> {
     const channel = await this.resolveChannel();
-    await channel.send({ embeds: [embed] });
+    return await channel.send({ embeds: [embed] });
+  }
+
+  /** Отправляет объявление этапа и запоминает его для последующего удаления. */
+  private async sendTracked(kind: RoundMessageKind, embed: ReturnType<typeof noticeEmbed>): Promise<void> {
+    const message = await this.send(embed);
+    this.db.saveRoundMessage(this.guild.id, kind, message.channelId, message.id);
+  }
+
+  /**
+   * Удаляет своё сообщение этапа. Никогда не бросает: уборка не должна ломать игру.
+   * Запись в БД снимается в любом случае — чтобы не пытаться удалить вечно.
+   */
+  private async deleteTracked(kind: RoundMessageKind): Promise<void> {
+    const ref = this.db.getRoundMessage(this.guild.id, kind);
+    if (!ref) return;
+    this.db.deleteRoundMessage(this.guild.id, kind);
+    try {
+      const channel = await this.guild.channels.fetch(ref.channelId).catch(() => null);
+      if (!channel || !channel.isTextBased()) return;
+      const message = await channel.messages.fetch(ref.messageId);
+      await message.delete();
+      this.logger.info(`Удалено объявление этапа «${kind}» (${ref.messageId})`);
+    } catch (error) {
+      const code = (error as { code?: number } | null)?.code;
+      // 10008 Unknown Message / 10003 Unknown Channel — уже удалено вручную, это норма.
+      if (code === 10008 || code === 10003) {
+        this.logger.info(`Объявление этапа «${kind}» уже удалено — пропускаю.`);
+        return;
+      }
+      this.logger.warn(
+        `Не удалось удалить объявление этапа «${kind}» (${ref.messageId}): ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async announceInitialRoster(data: InitialRosterAnnouncement): Promise<void> {
@@ -73,11 +109,22 @@ export class DiscordMessaging implements MessagingPort {
   }
 
   async announcePreparing(data: PreparingAnnouncement): Promise<void> {
-    await this.send(preparingEmbed(data));
+    // На случай повторного старта: старое объявление подготовки не должно остаться висеть.
+    await this.deleteTracked('preparing');
+    await this.sendTracked('preparing', preparingEmbed(data));
   }
 
   async announceRoundActive(data: RoundActiveAnnouncement): Promise<void> {
-    await this.send(roundActiveEmbed(data));
+    await this.deleteTracked('round_active');
+    await this.sendTracked('round_active', roundActiveEmbed(data));
+  }
+
+  async deletePreparingAnnouncement(): Promise<void> {
+    await this.deleteTracked('preparing');
+  }
+
+  async deleteRoundStartAnnouncement(): Promise<void> {
+    await this.deleteTracked('round_active');
   }
 
   async announceResult(data: ResultAnnouncement): Promise<void> {
@@ -145,6 +192,13 @@ export class DiscordMessaging implements MessagingPort {
   }
 
   async cleanupRoleChannels(): Promise<void> {
+    await this.roleChannels.cleanup();
+  }
+
+  /** Полная уборка следов раунда: объявления этапов + приватные каналы ролей. */
+  async cleanupRoundArtifacts(): Promise<void> {
+    await this.deleteTracked('preparing');
+    await this.deleteTracked('round_active');
     await this.roleChannels.cleanup();
   }
 }

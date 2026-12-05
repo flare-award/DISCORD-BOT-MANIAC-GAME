@@ -16,8 +16,10 @@
     "register": "tsx src/deploy-commands.ts",
     "invite": "node scripts/invite-link.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "check:audio": "node scripts/check-audio.mjs",
     "test": "vitest run",
+    "verify": "npm run typecheck && npm run typecheck:tests && npm test && npm run build",
     "test:watch": "vitest"
   },
   "keywords": [

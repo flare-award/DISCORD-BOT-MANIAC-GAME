@@ -15,6 +15,14 @@ export interface UserStatsRow {
   survivorWins: number;
 }
 
+/** Виды временных объявлений: подготовка и старт раунда. */
+export type RoundMessageKind = 'preparing' | 'round_active';
+
+export interface RoundMessageRef {
+  channelId: string;
+  messageId: string;
+}
+
 export interface GuildTotals {
   roundsFinished: number;
   maniacWins: number;
@@ -129,6 +137,15 @@ export class GameDatabase {
       CREATE TABLE IF NOT EXISTS role_delivery_meta (
         guild_id    TEXT PRIMARY KEY,
         category_id TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS round_messages (
+        guild_id   TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (guild_id, kind)
       );
 
       CREATE INDEX IF NOT EXISTS idx_rounds_guild ON rounds(guild_id, session_id);
@@ -413,6 +430,38 @@ export class GameDatabase {
 
   clearRoleCategoryId(guildId: string): void {
     this.db.prepare('DELETE FROM role_delivery_meta WHERE guild_id = ?').run(guildId);
+  }
+
+  // ------------------------------------------------------------------
+  // Временные объявления (подготовка, старт раунда) — удаляются после этапа
+  // ------------------------------------------------------------------
+
+  /** Запоминает сообщение этапа, чтобы удалить его, когда этап закончится. */
+  saveRoundMessage(guildId: string, kind: RoundMessageKind, channelId: string, messageId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO round_messages (guild_id, kind, channel_id, message_id, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(guild_id, kind) DO UPDATE SET
+           channel_id = excluded.channel_id,
+           message_id = excluded.message_id,
+           created_at = excluded.created_at`,
+      )
+      .run(guildId, kind, channelId, messageId, Date.now());
+  }
+
+  getRoundMessage(guildId: string, kind: RoundMessageKind): RoundMessageRef | null {
+    const row = this.db
+      .prepare('SELECT channel_id, message_id FROM round_messages WHERE guild_id = ? AND kind = ?')
+      .get(guildId, kind) as { channel_id: string; message_id: string } | undefined;
+    return row ? { channelId: row.channel_id, messageId: row.message_id } : null;
+  }
+
+  deleteRoundMessage(guildId: string, kind: RoundMessageKind): void {
+    this.db.prepare('DELETE FROM round_messages WHERE guild_id = ? AND kind = ?').run(guildId, kind);
+  }
+
+  clearRoundMessages(guildId: string): void {
+    this.db.prepare('DELETE FROM round_messages WHERE guild_id = ?').run(guildId);
   }
 
   /** История раундов сервера (новые первыми). */
